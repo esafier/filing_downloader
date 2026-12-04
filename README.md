@@ -73,10 +73,12 @@ day and time > Start a program > browse to `Run_Weekly_Refresh.bat` > Finish.
 ## RESEARCH_GUIDE.md
 
 Every ticker folder carries a `RESEARCH_GUIDE.md`, and it is the project's
-full set of instructions: role, where to start, a routing table (what to read
-locally, what to ask Quartr, what to look up on the web), source order, how
-to use my notes in Open Brain, how to analyze, style, the folder layout,
-citation rules and where to write outputs. It is copied from the master
+full set of instructions: what the project is for, the order of work (own
+read of the evidence before my memos), how to handle disagreement, how to
+find what others have not, initiations, the thesis and the print as two
+clocks, rules for numbers, a sources table (local, Quartr, web, Open Brain),
+the per-ticker coverage log, and style and where to write outputs. It is
+copied from the master
 `Tickers\_RESEARCH_GUIDE.md` on every add, rebuild and refresh with the
 ticker, company, tier and date filled in. Edit the master to change every
 folder on the next refresh; the master is created from the template in
@@ -86,7 +88,16 @@ When the template gains a new `## ` section, the next add, rebuild or
 refresh inserts it into the existing master (in template order) and prints
 `Master guide: added ...`. Sections already in the master are never
 touched, so hand edits survive. To switch a section off, keep its heading
-and empty its body; deleting the heading brings it back. The index also lists the files
+and empty its body; deleting the heading brings it back.
+
+A full rewrite works differently. The template carries a version stamp
+(`<!-- guide-version: 2 -->`). A master with an older stamp, or none, is
+saved beside it as `_RESEARCH_GUIDE_v<n>_backup_<date>.md` and replaced, and
+the run prints `Master guide: replaced ...`. Keep the stamp line when you
+edit the master. To push the master into every folder straight away, without
+waiting for the weekly refresh, run `python downloader.py guide`.
+
+The index also lists the files
 already in `Memos & Theses`, `Earnings\Prep`, `Earnings\Reaction` and
 `Models` so a new conversation knows its prior work.
 

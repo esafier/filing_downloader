@@ -12,7 +12,7 @@ from filing_downloader.corpus.index import list_prior_work, write_index
 from filing_downloader.config import CORPUS_FOLDER_NAME
 from filing_downloader.profile import new_profile, accession_record
 from filing_downloader.guide import (ensure_master_guide, render_guide, write_ticker_guide,
-                                     add_missing_sections,
+                                     add_missing_sections, guide_version, GUIDE_VERSION,
                                      MASTER_GUIDE_FILENAME, GUIDE_FILENAME, GUIDE_TEMPLATE)
 
 
@@ -214,10 +214,12 @@ def test_guide_master_created_once_and_substituted(tmp_path):
         assert token not in text
 
 
-def test_guide_carries_open_brain_lookups():
+def test_guide_carries_open_brain_tag_and_version_stamp():
     text = render_guide(GUIDE_TEMPLATE, "CBOE", "Cboe Global Markets", "full", "2026-10-19")
-    assert "## My notes in Open Brain" in text
-    assert 'tag:"$cboe"' in text and 'ticker:"CBOE"' in text
+    assert "tagged `$cboe`" in text and "CBOE_Coverage_Log.md" in text
+    assert guide_version(GUIDE_TEMPLATE) == GUIDE_VERSION
+    # the stamp sits above the first section, so adding sections never moves it
+    assert GUIDE_TEMPLATE.index("<!-- guide-version:") < GUIDE_TEMPLATE.index("\n## ")
 
 
 OLD_MASTER = """# Research guide - {ticker}
@@ -260,19 +262,48 @@ def test_missing_sections_added_in_template_order_and_edits_kept():
     assert add_missing_sections(text, template) == (text, [])
 
 
-def test_existing_master_upgraded_once(tmp_path):
+def test_old_version_master_backed_up_and_replaced_once(tmp_path):
     master = tmp_path / MASTER_GUIDE_FILENAME
-    master.write_text(OLD_MASTER, encoding="utf-8")
+    master.write_text(OLD_MASTER, encoding="utf-8")  # no stamp, so it counts as v1
+    ensure_master_guide(tmp_path)
+    assert master.read_text(encoding="utf-8") == GUIDE_TEMPLATE
+    backups = list(tmp_path.glob("_RESEARCH_GUIDE_v1_backup_*.md"))
+    assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == OLD_MASTER
+    # second run: already current, so no new backup and no rewrite
+    ensure_master_guide(tmp_path)
+    assert master.read_text(encoding="utf-8") == GUIDE_TEMPLATE
+    assert len(list(tmp_path.glob("_RESEARCH_GUIDE_v1_backup_*.md"))) == 1
+
+
+def test_current_master_gains_new_sections_and_keeps_edits(tmp_path):
+    master = ensure_master_guide(tmp_path)
+    edited = master.read_text(encoding="utf-8").replace(
+        "## Numbers", "## Numbers\n\nHouse rule for {ticker}.", 1)
+    # drop the last section to stand in for a template that later gained one
+    edited = edited[:edited.index("## Style and outputs")]
+    master.write_text(edited, encoding="utf-8")
     ensure_master_guide(tmp_path)
     upgraded = master.read_text(encoding="utf-8")
-    assert "## My notes in Open Brain" in upgraded and "House rule for {ticker}." in upgraded
-    ensure_master_guide(tmp_path)
-    assert master.read_text(encoding="utf-8") == upgraded
+    assert "## Style and outputs" in upgraded and "House rule for {ticker}." in upgraded
+    assert not list(tmp_path.glob("_RESEARCH_GUIDE_v*_backup_*.md"))
 
 
 def test_up_to_date_master_not_rewritten(tmp_path):
     master = ensure_master_guide(tmp_path)
     assert add_missing_sections(master.read_text(encoding="utf-8")) == (GUIDE_TEMPLATE, [])
+
+
+def test_sync_guides_writes_every_profiled_folder_without_edgar(tmp_path):
+    from filing_downloader.cli import sync_guides
+    from filing_downloader.profile import save_profile
+    with_profile = tmp_path / "NVDA - NVIDIA Corp"
+    without_profile = tmp_path / "ZZZ - No Profile Inc"
+    with_profile.mkdir()
+    without_profile.mkdir()
+    save_profile(with_profile, new_profile("NVDA", "NVIDIA Corp", 1045810, "light"))
+    assert sync_guides(tmp_path) == (1, 1)
+    assert "NVDA (NVIDIA Corp)" in (with_profile / GUIDE_FILENAME).read_text(encoding="utf-8")
+    assert not (without_profile / GUIDE_FILENAME).exists()
 
 
 def test_render_guide_leaves_unknown_braces_alone():

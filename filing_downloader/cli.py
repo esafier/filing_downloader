@@ -152,6 +152,30 @@ def cmd_list(args):
     return 0
 
 
+def sync_guides(root=None):
+    """
+    Copies the master guide into every ticker folder that has a profile.
+    No EDGAR calls, so it is quick. Returns (folders written, folders skipped).
+    """
+    root = root or TICKERS_DIR
+    written, skipped = 0, 0
+    for folder in list_ticker_folders(root):
+        profile = load_profile(folder)
+        if profile is None:
+            skipped += 1
+            continue
+        write_ticker_guide(root, folder, profile)
+        written += 1
+    return written, skipped
+
+
+def cmd_guide(args):
+    written, skipped = sync_guides()
+    print(f"  RESEARCH_GUIDE.md written to {written} folder(s) under {TICKERS_DIR}"
+          + (f"; {skipped} skipped (no _ticker.json)" if skipped else ""))
+    return 0
+
+
 def refresh_one(folder, root=None):
     """
     Refreshes one ticker folder and returns its log line. Never raises: a
@@ -324,6 +348,8 @@ def build_parser():
     refresh.add_argument("ticker", nargs="?", help="one ticker (omit with --all)")
     refresh.add_argument("--all", action="store_true", help="every ticker folder under the Tickers root")
     refresh.set_defaults(func=cmd_refresh)
+    sub.add_parser("guide", help="copy the master RESEARCH_GUIDE.md into every ticker folder now"
+                   ).set_defaults(func=cmd_guide)
     return parser
 
 

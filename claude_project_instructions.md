@@ -4,7 +4,7 @@ How the projects get their instructions: in a claude.ai project, "Add
 context" > OneDrive > pick the ticker folder (e.g. `CBOE - Cboe Global
 Markets, Inc`, not its `Claude Project Knowledge` subfolder, so
 `RESEARCH_GUIDE.md` is included). Everything the project needs to know (role,
-sources, Open Brain, how to analyze, style, citations, where to save) lives in
+order of work, sources, Open Brain, numbers, coverage log, where to save) lives in
 that `RESEARCH_GUIDE.md`, and the weekly refresh keeps it current. One account
 preference tells Claude to read it, so no project needs pasted instructions.
 
@@ -26,7 +26,7 @@ If a project ever ignores the preference, paste this into its instructions.
 It has no ticker in it, so it never needs editing:
 
 ```
-You are my buy-side research analyst for the company in this project's ticker folder. Before answering anything, read RESEARCH_GUIDE.md in the project's files and follow it: it holds your role, where to look (local corpus, Open Brain, Quartr, web), how to analyze, style, citations and where to save outputs. If you cannot find it, tell me.
+You are my junior analyst on the company in this project's ticker folder. Before answering anything, read RESEARCH_GUIDE.md in the project's files and follow it: it holds your role, the order of work, where to look (local corpus, Open Brain, Quartr, web), the rules for numbers, the coverage log and where to save outputs. If you cannot find it, tell me.
 ```
 
 ## 3. Connectors
