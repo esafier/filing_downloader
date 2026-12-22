@@ -42,7 +42,9 @@ python downloader.py list
 Set `TICKERS_ROOT` to point the output somewhere else (used by the tests and
 golden runs). No API keys are needed; everything comes from SEC EDGAR.
 
-`rebuild` wipes the corpus folder and rebuilds it. `refresh` is incremental:
+`rebuild` redoes every filing, then clears anything left over in the corpus
+folder. Old files are only deleted once their replacements are written, so a
+rebuild that fails part way loses nothing. `refresh` is incremental:
 it compares EDGAR with the accession manifest in `_ticker.json`, downloads
 only new filings, keeps existing section files under the same names, removes
 the files of any filing that fell outside the caps, and regenerates the
@@ -51,6 +53,15 @@ financials and the index. One line per ticker is appended to
 `Tickers\_refresh_log.txt` (date, ticker, added, removed, errors, file names)
 and printed at the end; one ticker failing never stops the others.
 
+When a fix changes what the files contain, `CORPUS_VERSION` in
+`corpus/build.py` goes up by one. The next refresh then redoes each older
+filing once, so fixes reach existing folders without rebuilding by hand. That
+run takes much longer than a normal one.
+
+Problems are listed under `## Warnings` near the top of each index: a folder
+whose name does not match the SEC company, an out-of-date time series, an
+earnings 8-K with no release found, a section cut at its size limit.
+
 ## Weekly refresh (Task Scheduler)
 
 `Run_Weekly_Refresh.bat` runs `refresh --all` unattended (no pause) and
@@ -58,7 +69,7 @@ appends console output to `refresh_console.log` next to it. Register it once
 from a normal (non-admin) PowerShell or Command Prompt:
 
 ```bash
-schtasks /Create /TN "Filing Downloader Weekly Refresh" /TR "\"C:\Users\ely\Code\Filing_downloader\Run_Weekly_Refresh.bat\"" /SC WEEKLY /D SAT /ST 07:00
+schtasks /Create /TN "Filing Downloader Weekly Refresh" /TR "\"C:\Users\ely\Code\Filing_downloader\Run_Weekly_Refresh.bat\"" /SC WEEKLY /D SAT /ST 06:00
 ```
 
 Check it with `schtasks /Query /TN "Filing Downloader Weekly Refresh"`, run
@@ -100,6 +111,7 @@ waiting for the weekly refresh, run `python downloader.py guide`.
 The index also lists the files
 already in `Memos & Theses`, `Earnings\Prep`, `Earnings\Reaction` and
 `Models` so a new conversation knows its prior work.
+They are for after its own read of the evidence, not before.
 
 ## Tiers
 
@@ -138,6 +150,10 @@ Markdown file with YAML front matter (ticker, form, period end, filed,
 accession, source URL). Risk factors are condensed to headings plus first
 sentence; MD&A is verbatim; notes are kept in full for the newest reports.
 
+In file names, `FYE` and `QE` are the period end of a 10-K or 10-Q, `REL` is
+the date a release was filed, and `FILED` is the date a proxy was filed. The time
+series is in millions throughout, in the currency the company reports in.
+
 ## Source routing (what the project should do)
 
 1. Corpus first: index, financials, MD&A, notes, proxy.
@@ -146,7 +162,8 @@ sentence; MD&A is verbatim; notes are kept in full for the newest reports.
 3. Exa or web for the outside view.
 
 Alongside these, my own notes and Current view in Open Brain (stock folder
-`$ticker`), read first and treated as views, not facts.
+`$ticker`), treated as views, not facts, and opened only after an own read of
+the evidence (see Order of work in the guide).
 
 `claude_project_instructions.md` has the one-time account preference that
 points every project at its `RESEARCH_GUIDE.md`, so no project needs pasted

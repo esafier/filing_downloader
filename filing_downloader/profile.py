@@ -11,7 +11,9 @@ or a scheduled refresh never has to ask. Two tiers:
 "accessions" is the manifest the weekly refresh diffs against: one record
 per filing in the corpus, {accession, form, report_date, filed, files},
 where files are the section files that filing produced. A filing whose
-accession is recorded and whose files are present is never re-downloaded.
+accession is recorded and whose files are present is never re-downloaded,
+unless its "version" is older than build.CORPUS_VERSION: then the weekly
+refresh redoes it once with the current code.
 """
 
 import json
@@ -47,7 +49,7 @@ def new_profile(ticker, company, cik, tier, sections=None, years_back=DEFAULT_YE
     }
 
 
-def accession_record(kind, filing, files, role=None):
+def accession_record(kind, filing, files, role=None, version=None):
     """
     One manifest entry: which corpus files came from which filing, and the
     role it was built for ({"business", "notes"}, see build.filing_role).
@@ -61,6 +63,8 @@ def accession_record(kind, filing, files, role=None):
     }
     if role is not None:
         record["role"] = dict(role)
+    if version is not None:
+        record["version"] = version  # build.CORPUS_VERSION of the code that wrote the files
     return record
 
 

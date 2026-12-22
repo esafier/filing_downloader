@@ -24,19 +24,34 @@ _TICKER_TABLE = None          # {TICKER: (cik, company name)}
 _SUBMISSIONS_CACHE = {}       # {(cik, start_year, end_year): [batches]}
 
 
+RETRY_WAITS = (2, 6)                          # seconds before the 2nd and 3rd try
+RETRY_STATUSES = (429, 500, 502, 503, 504)    # busy or briefly broken; worth another try
+
+
 class EdgarError(Exception):
     """Raised when EDGAR cannot be reached or returns an error."""
 
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status  # HTTP status, or None if no answer came back
+
 
 def _get(url, timeout=30):
-    """One GET with the SEC headers. Raises EdgarError on any failure."""
-    try:
-        response = requests.get(url, headers=SEC_HEADERS, timeout=timeout)
-    except requests.exceptions.RequestException as error:
-        raise EdgarError(f"request failed: {error}") from error
-    if response.status_code != 200:
-        raise EdgarError(f"status {response.status_code} from {url}")
-    return response
+    """One GET with the SEC headers, retried twice if EDGAR is briefly down."""
+    for wait in (*RETRY_WAITS, None):
+        try:
+            response = requests.get(url, headers=SEC_HEADERS, timeout=timeout)
+        except requests.exceptions.RequestException as error:
+            failure = EdgarError(f"request failed: {error}")
+        else:
+            if response.status_code == 200:
+                return response
+            failure = EdgarError(f"status {response.status_code} from {url}", response.status_code)
+            if response.status_code not in RETRY_STATUSES:
+                raise failure
+        if wait is None:
+            raise failure
+        time.sleep(wait)
 
 
 def _ticker_table():
@@ -77,11 +92,10 @@ def get_submissions(cik, start_year, end_year):
         oldest = int(extra["filingFrom"][:4])
         newest = int(extra["filingTo"][:4])
         if newest >= start_year and oldest <= end_year:
-            try:
-                batches.append(_get(f"https://data.sec.gov/submissions/{extra['name']}").json())
-                time.sleep(0.2)  # be polite to SEC servers
-            except EdgarError:
-                pass  # skip an archive we can't fetch; keep what we have
+            # A failure here must stop the run. A short list looks like
+            # filings that went away, and refresh would delete their files.
+            batches.append(_get(f"https://data.sec.gov/submissions/{extra['name']}").json())
+            time.sleep(0.2)  # be polite to SEC servers
 
     _SUBMISSIONS_CACHE[cache_key] = batches
     return batches
@@ -135,13 +149,15 @@ def fetch_document(url, timeout=90):
     return _get(url, timeout=timeout).text
 
 
-def find_press_release_url(filing):
+def find_press_release(filing):
     """
     Finds the press release exhibit (EX-99.1) inside an 8-K.
 
     The 8-K's primary document is just a cover page saying "see Exhibit
     99.1". The actual release lives in a separate exhibit listed on the
-    filing's index page. Returns None if there is no HTML EX-99 exhibit.
+    filing's index page. Some companies (JAKK) file it as EX-10.1 instead, so
+    that is used when there is no EX-99; the caller checks it reads like a
+    release. Returns (exhibit type, url), or None if there is no such exhibit.
     """
     accession = filing["accession"]
     folder = f"https://www.sec.gov/Archives/edgar/data/{filing['cik']}/{accession.replace('-', '')}"
@@ -158,22 +174,28 @@ def find_press_release_url(filing):
         # Inline-XBRL documents link through a viewer ("/ix?doc=/Archives/...");
         # strip that so we fetch the raw HTML file itself.
         href = link["href"].replace("/ix?doc=", "")
-        if exhibit_type.startswith("EX-99") and href.lower().endswith((".htm", ".html")):
+        if exhibit_type.startswith(("EX-99", "EX-10")) and href.lower().endswith((".htm", ".html")):
             exhibits.append((exhibit_type, f"https://www.sec.gov{href}"))
 
+    exhibits.sort(key=lambda exhibit: exhibit[0].startswith("EX-10"))  # EX-99 first
     if not exhibits:
         return None
     # EX-99.1 is the press release by convention; EX-99.2 is often slides.
     for exhibit_type, url in exhibits:
         if exhibit_type in ("EX-99.1", "EX-99.01"):
-            return url
-    return exhibits[0][1]
+            return exhibit_type, url
+    return exhibits[0]
 
 
 def fetch_company_facts(cik):
-    """Downloads the SEC's XBRL Company Facts file for one company, or None."""
+    """
+    Downloads the SEC's XBRL Company Facts file, or None if the company has
+    none (404). Any other failure is raised: treating an outage as "no data"
+    made the caller delete a good time series.
+    """
     try:
         return _get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json", timeout=60).json()
     except EdgarError as error:
-        print(f"  WARNING: Company Facts unavailable ({error})")
-        return None
+        if error.status == 404:
+            return None
+        raise

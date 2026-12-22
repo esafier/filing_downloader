@@ -25,7 +25,7 @@ from .profile import new_profile, load_profile, save_profile, mark_run
 from .scaffold import (resolve_company_folder, ensure_canonical_structure, list_ticker_folders,
                        find_existing_ticker_folder)
 from .corpus import build_corpus
-from .corpus.build import refresh_corpus
+from .corpus.build import refresh_corpus, names_disagree
 from .guide import write_ticker_guide
 
 REFRESH_LOG_FILENAME = "_refresh_log.txt"
@@ -90,6 +90,13 @@ def build_ticker(ticker, cik, company_name, tier, sections=None,
     print(f"\n  {'Found existing' if existed else 'Creating'} folder: {company_folder.name}")
     ensure_canonical_structure(company_folder, ticker, company_name, cik=cik)
     profile = new_profile(ticker, company_name, cik, tier, sections, years_back)
+    # Carry the old manifest over, so files survive if a re-download fails.
+    previous = load_profile(company_folder)
+    if previous is not None and int(previous["cik"]) == int(cik):
+        profile["accessions"] = previous.get("accessions", [])
+    if names_disagree(company_folder.name, company_name):
+        print(f"  WARNING: the folder says \"{company_folder.name}\" but {ticker} at the SEC is "
+              f"{company_name}. Is this the right company?")
     return _build_and_save(company_folder, profile, root)
 
 
