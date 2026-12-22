@@ -57,6 +57,19 @@ ANNUAL_FORMS = ("10-K", "20-F")
 QUARTERLY_FORMS = ("10-Q",)
 INSTANT_FORMS = ("10-K", "10-Q", "20-F")
 
+# Revenue reconciliation (see reconcile_revenue). Some companies tag only PART
+# of revenue as "revenue from contracts with customers" (ASC 606) and the total
+# as "Revenues": lessors (Lime's rides are lease revenue), lenders, timeshare
+# financing. The contract tag wins the priority order above, so their revenue
+# comes out understated. Other companies use "Revenues" for a small sub-line,
+# so simply putting "Revenues" first would break them instead.
+REVENUE_CONTRACT_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
+REVENUE_TOTAL_TAG = "Revenues"
+IDENTITY_TOLERANCE = 0.005          # within 0.5% counts as "ties out"
+UNVERIFIED_MIN_RATIO = 1.01         # show an unproven total only if >1% higher
+UNVERIFIED_MAX_RATIO = 3.0          # ...and not absurdly higher (mis-tagged)
+REVENUE_UNVERIFIED_LABEL = "Revenue - total per `Revenues` tag (unverified)"
+
 
 def days_between(start, end):
     """Days between two YYYY-MM-DD strings, or -1 if either is malformed."""
@@ -127,6 +140,73 @@ def pick_observations(facts, tags, period_type):
     return {}, None, None
 
 
+def _ties_out(value, check):
+    return check not in (None, 0) and abs(value / check - 1) < IDENTITY_TOLERANCE
+
+
+def reconcile_revenue(facts, period_type, revenue):
+    """
+    Corrects revenue where the contract-revenue tag is only part of the total.
+
+    For each period where the chosen revenue came from the contract tag and the
+    company ALSO reports a different "Revenues" total, the two are tested
+    against the company's own income statement lines:
+        gross profit + cost of revenue
+        operating income + total costs and expenses
+        operating income + operating expenses (+ cost of revenue)
+    The total replaces the contract figure only when the total ties out and
+    the contract figure does not. Nothing is changed on a guess.
+
+    When neither ties out and the total is moderately higher, the total is
+    returned separately so it can be shown as its own, clearly labelled row.
+
+    Returns (revenue, unverified_totals, switched_periods).
+    """
+    contract = pick_observations(facts, [REVENUE_CONTRACT_TAG], period_type)[0]
+    total = pick_observations(facts, [REVENUE_TOTAL_TAG], period_type)[0]
+    if not contract or not total:
+        return revenue, {}, []
+
+    def series(tags):
+        return pick_observations(facts, tags, period_type)[0]
+    gross_profit = series(["GrossProfit"])
+    cost = series(["CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold"])
+    operating_income = series(["OperatingIncomeLoss"])
+    costs_and_expenses = series(["CostsAndExpenses"])
+    operating_expenses = series(["OperatingExpenses"])
+
+    fixed, unverified, switched = dict(revenue), {}, []
+    for period, total_value in total.items():
+        contract_value = contract.get(period)
+        if contract_value is None or total_value == contract_value:
+            continue
+        if revenue.get(period) != contract_value:
+            continue  # this period's revenue did not come from the contract tag
+
+        checks = []
+        gp, cr = gross_profit.get(period), cost.get(period)
+        oi = operating_income.get(period)
+        ce, oe = costs_and_expenses.get(period), operating_expenses.get(period)
+        if gp is not None and cr is not None:
+            checks.append(gp + cr)
+        if oi is not None and ce is not None:
+            checks.append(oi + ce)
+        if oi is not None and oe is not None:
+            checks.append(oi + oe)
+            if cr is not None:
+                checks.append(oi + oe + cr)
+
+        total_ok = any(_ties_out(total_value, c) for c in checks)
+        contract_ok = any(_ties_out(contract_value, c) for c in checks)
+        if total_ok and not contract_ok:
+            fixed[period] = total_value
+            switched.append(period)
+        elif (not contract_ok and contract_value > 0
+              and UNVERIFIED_MIN_RATIO <= total_value / contract_value <= UNVERIFIED_MAX_RATIO):
+            unverified[period] = total_value
+    return fixed, unverified, switched
+
+
 def format_value(value, unit):
     """Formats a raw XBRL number for display (USD in millions)."""
     if value is None:
@@ -151,6 +231,20 @@ def build_table(facts, concepts, period_type, max_periods):
         return None, {}
 
     periods = sorted(sorted(all_periods, reverse=True)[:max_periods])  # oldest -> newest
+
+    unverified = {}
+    if "Revenue" in series:
+        series["Revenue"], unverified, switched = reconcile_revenue(
+            facts, period_type, series["Revenue"])
+        unverified = {p: v for p, v in unverified.items() if p in periods}
+        if any(p in periods for p in switched):
+            tags_used["Revenue"] += (f"; {REVENUE_TOTAL_TAG} used instead where it ties to"
+                                     " gross profit + cost or operating income + costs")
+        if unverified:
+            tags_used[REVENUE_UNVERIFIED_LABEL] = (
+                f"{REVENUE_TOTAL_TAG} - did not tie to the income statement lines"
+                " in XBRL; check the filing")
+
     lines = ["| Line item (USD millions unless noted) | " + " | ".join(periods) + " |",
              "| --- | " + " | ".join(["---"] * len(periods)) + " |"]
     for label, _ in concepts:
@@ -164,6 +258,9 @@ def build_table(facts, concepts, period_type, max_periods):
         elif unit == "shares":
             display = f"{label} (millions)"
         lines.append(f"| {display} | " + " | ".join(cells) + " |")
+        if label == "Revenue" and unverified:
+            cells = [format_value(unverified.get(p), unit) for p in periods]
+            lines.append(f"| {REVENUE_UNVERIFIED_LABEL} | " + " | ".join(cells) + " |")
     return "\n".join(lines), tags_used
 
 
