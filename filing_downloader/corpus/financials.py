@@ -84,12 +84,13 @@ STALE_AFTER_DAYS = 550
 # financing. The contract tag wins the priority order above, so their revenue
 # comes out understated. Other companies use "Revenues" for a small sub-line,
 # so simply putting "Revenues" first would break them instead.
-REVENUE_CONTRACT_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
-REVENUE_TOTAL_TAG = "Revenues"
+REVENUE_CONTRACT_TAGS = ["RevenueFromContractWithCustomerExcludingAssessedTax",
+                         "RevenueFromContractWithCustomerIncludingAssessedTax"]
+REVENUE_TOTAL_TAGS = ["Revenues", "RevenuesNetOfInterestExpense"]
 IDENTITY_TOLERANCE = 0.005          # within 0.5% counts as "ties out"
 UNVERIFIED_MIN_RATIO = 1.01         # show an unproven total only if >1% higher
 UNVERIFIED_MAX_RATIO = 3.0          # ...and not absurdly higher (mis-tagged)
-REVENUE_UNVERIFIED_LABEL = "Revenue - total per `Revenues` tag (unverified)"
+REVENUE_UNVERIFIED_LABEL = "Revenue - total per its own tag (unverified)"
 
 
 def days_between(start, end):
@@ -115,18 +116,19 @@ def tagged_facts(facts):
 
 
 def reporting_currency(facts):
-    """The currency of the newest balance sheet: USD for US companies, but
-    RELX reports in GBP and labelling that "USD" would be badly wrong."""
-    newest = {}
-    for unit, rows in tagged_facts(facts).get("Assets", {}).get("units", {}).items():
-        ends = [row["end"] for row in rows if row.get("end")]
-        if len(unit) == 3 and ends:
-            newest[unit] = max(ends)
-    if not newest:
+    """
+    The currency most of the newest balance sheet is in. RELX reports in GBP,
+    and labelling that "USD" would be badly wrong. Chinese filers add a USD
+    translation of the latest year only, so the currency with more dates wins.
+    """
+    by_unit = {unit: rows for unit, rows in tagged_facts(facts).get("Assets", {}).get("units", {}).items()
+               if len(unit) == 3}
+    newest = max((row.get("filed", "") for rows in by_unit.values() for row in rows), default="")
+    dates = {unit: len({row.get("end") for row in rows if row.get("filed", "") == newest})
+             for unit, rows in by_unit.items()}
+    if not dates:
         return "USD"
-    latest = max(newest.values())
-    current = sorted(unit for unit, end in newest.items() if end == latest)
-    return "USD" if "USD" in current else current[0]
+    return max(sorted(dates), key=lambda unit: (dates[unit], unit == "USD"))
 
 
 def pick_observations(facts, tags, period_type):
@@ -211,8 +213,8 @@ def reconcile_revenue(facts, period_type, revenue):
 
     Returns (revenue, unverified_totals, switched_periods).
     """
-    contract = pick_observations(facts, [REVENUE_CONTRACT_TAG], period_type)[0]
-    total = pick_observations(facts, [REVENUE_TOTAL_TAG], period_type)[0]
+    contract = pick_observations(facts, REVENUE_CONTRACT_TAGS, period_type)[0]
+    total = pick_observations(facts, REVENUE_TOTAL_TAGS, period_type)[0]
     if not contract or not total:
         return revenue, {}, []
 
@@ -292,11 +294,11 @@ def build_table(facts, concepts, period_type, max_periods):
             facts, period_type, series["Revenue"])
         unverified = {p: v for p, v in unverified.items() if p in periods}
         if any(p in periods for p in switched):
-            tags_used["Revenue"] += (f"; {REVENUE_TOTAL_TAG} used instead where it ties to"
+            tags_used["Revenue"] += (f"; {' / '.join(REVENUE_TOTAL_TAGS)} used instead where it ties to"
                                      " gross profit + cost or operating income + costs")
         if unverified:
             tags_used[REVENUE_UNVERIFIED_LABEL] = (
-                f"{REVENUE_TOTAL_TAG} - did not tie to the income statement lines"
+                f"{' / '.join(REVENUE_TOTAL_TAGS)} - did not tie to the income statement lines"
                 " in XBRL; check the filing")
 
     currency = reporting_currency(facts)
@@ -342,9 +344,14 @@ def coverage_warning(facts, today=None):
              if days_between(end, today) > STALE_AFTER_DAYS]
     if stale:
         return f"OUT OF DATE: {'; '.join(stale)}. Use the filings or Quartr for current figures."
-    if not pick_observations(facts, INCOME_STATEMENT_CONCEPTS[0][1], "annual")[0] and \
-            not pick_observations(facts, INCOME_STATEMENT_CONCEPTS[0][1], "quarterly")[0]:
+    revenue_tags = INCOME_STATEMENT_CONCEPTS[0][1]
+    revenue_dates = [end for period_type in ("annual", "quarterly")
+                     for end in pick_observations(facts, revenue_tags, period_type)[0]]
+    if not revenue_dates:
         return "No revenue line could be matched in XBRL; take revenue from the filing."
+    if days_between(max(revenue_dates), today) > STALE_AFTER_DAYS:
+        return (f"Revenue could only be matched in XBRL up to {max(revenue_dates)}; "
+                "take newer revenue from the filing.")
     return ""
 
 

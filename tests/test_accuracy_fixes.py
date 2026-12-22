@@ -10,8 +10,10 @@ import pytest
 from filing_downloader import edgar
 from filing_downloader.corpus import build, financials as F
 from filing_downloader.corpus.common import split_statements_and_notes
+from filing_downloader.corpus.html import html_to_markdown
 from filing_downloader.corpus.index import write_index
 from filing_downloader.corpus.release import process_earnings_release
+from filing_downloader.corpus.split_10k import process_10k
 from filing_downloader.corpus.split_proxy import split_proxy, process_proxy
 from test_refresh import filing, stub_process_one, ticker_folder  # noqa: F401 (fixture)
 
@@ -216,3 +218,115 @@ def test_proxy_is_labelled_by_filing_date(tmp_path):
     meta = {"ticker": "TST", "form": "DEF 14A", "report_date": "2026-01-31", "filed": "2026-05-20"}
     written = process_proxy("**Corporate Governance**\n" + FILLER * 4, meta, tmp_path)
     assert written[0]["filename"].startswith("TST_FILED2026-05-20_DEF14A_")
+
+
+# --- Review findings ---------------------------------------------------------
+
+def table(*rows):
+    return "<table>" + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows) + "</table>"
+
+
+@pytest.mark.parametrize("mark", ["<sup>3</sup>", "<sup>(3)</sup>",
+                                  '<span style="vertical-align:super;font-size:6pt">3</span>',
+                                  '<span style="position:relative;top:-3.5pt">3</span>'])
+def test_footnote_mark_is_not_glued_to_the_number(mark):
+    assert "| 198,942 (3) |" in html_to_markdown(table(["Shares", "2025"], ["Total", "198,942" + mark]))
+    assert "January 1, 2026 (3)" in html_to_markdown(f"<p>January 1, 2026{mark}</p>")
+
+
+def test_ordinal_superscript_is_left_alone():
+    assert "the 10th day" in html_to_markdown("<p>the 10<sup>th</sup> day</p>")
+
+
+def test_symbol_column_headings_stay_over_their_columns():
+    text = html_to_markdown(table(["", "2025", "2024", "$", "%"], ["Revenue", "120", "100", "20", "20"]))
+    assert "|  | 2025 | 2024 | $ | % |" in text
+    text = html_to_markdown(table(["", "2026", "%", "2025", "%"], ["Revenue", "120", "100", "110", "100"]))
+    assert "|  | 2026 | % | 2025 | % |" in text
+
+
+def test_symbol_far_from_a_number_does_not_pull_it_into_another_period():
+    text = html_to_markdown(table(["", "", "2025", "", "2024"], ["Loss", "$", "", "", "7"], ["Gain", "$", "5", "$", "6"]))
+    row = next(line for line in text.splitlines() if "Loss" in line)
+    assert "$7" not in row and row.rstrip(" |").endswith("7")
+
+
+def test_bracket_and_dollar_cells_build_one_number():
+    text = html_to_markdown(table(["", "", "", "2025", "", ""], ["Loss", "$", "(", "46", ")", "%"]))
+    assert "$(46)%" in text
+
+
+def failing(accessions):
+    def process(kind, f, *args):
+        if f["accession"] in accessions:
+            raise RuntimeError("status 503")
+        return stub_process_one(kind, f, *args)
+    return process
+
+
+def test_new_10k_that_fails_leaves_the_previous_ones_whole(ticker_folder, monkeypatch):  # noqa: F811
+    old, last, new = (filing("10-K", f"K{y}", f"{y}-12-31") for y in (2023, 2024, 2025))
+    q = filing("10-Q", "Q1", "2025-03-31")
+    profile, folder, corpus = (ticker_folder[k] for k in ("profile", "folder", "corpus"))
+    ticker_folder["plan"] = {"10-K": [last, old], "10-Q": [q]}
+    build.refresh_corpus(folder, profile)
+    before = {p.name for p in corpus.iterdir()}
+
+    ticker_folder["plan"] = {"10-K": [new, last], "10-Q": [q]}
+    monkeypatch.setattr(build, "process_one", failing({"K2025"}))
+    assert build.refresh_corpus(folder, profile)["errors"]
+    assert {p.name for p in corpus.iterdir()} == before
+
+    monkeypatch.setattr(build, "process_one", stub_process_one)
+    build.refresh_corpus(folder, profile)
+    names = {p.name for p in corpus.iterdir()}
+    assert "TST_FYE2025-12-31_10-K_01_Business.md" in names
+    assert "TST_FYE2024-12-31_10-K_01_Business.md" not in names
+    assert not any("2023" in n for n in names) and "TST_QE2025-03-31_10-Q_Notes.md" not in names
+
+
+@pytest.mark.parametrize("entry_point", [build.refresh_corpus, build.build_corpus])
+def test_one_missing_file_and_a_failed_download_keeps_the_rest(ticker_folder, monkeypatch, entry_point):  # noqa: F811
+    ticker_folder["plan"] = {"10-K": [filing("10-K", "K1", "2025-12-31")]}
+    profile, folder, corpus = (ticker_folder[k] for k in ("profile", "folder", "corpus"))
+    build.refresh_corpus(folder, profile)
+    (corpus / "TST_FYE2025-12-31_10-K_01_Business.md").unlink()
+    monkeypatch.setattr(build, "process_one", failing({"K1"}))
+    entry_point(folder, profile)
+    assert "TST_FYE2025-12-31_10-K_07_MDA.md" in (corpus / "TST_00_INDEX.md").read_text(encoding="utf-8")
+    monkeypatch.setattr(build, "process_one", stub_process_one)
+    build.refresh_corpus(folder, profile)
+    assert (corpus / "TST_FYE2025-12-31_10-K_01_Business.md").exists()
+
+
+def test_usd_translation_column_does_not_replace_the_reporting_currency():
+    rows = [instant("2024-12-31", 7e9, "20-F"), instant("2025-12-31", 8e9, "20-F")]
+    for row in rows:
+        row["filed"] = "2026-04-01"
+    facts = {"facts": {"us-gaap": {"Assets": {"units": {"CNY": rows, "USD": [dict(rows[1], val=1e9)]}}}}}
+    assert F.reporting_currency(facts) == "CNY"
+
+
+def test_partial_revenue_is_checked_against_revenue_net_of_interest():
+    def usd(val):
+        return {"units": {"USD": [annual("2025-12-31", val)]}}
+    facts = {"facts": {"us-gaap": {
+        "RevenueFromContractWithCustomerIncludingAssessedTax": usd(300e6),
+        "RevenuesNetOfInterestExpense": usd(1000e6),
+        "OperatingIncomeLoss": usd(200e6), "CostsAndExpenses": usd(800e6)}}}
+    assert "| Revenue | 1,000.0 |" in F.build_table(facts, F.INCOME_STATEMENT_CONCEPTS, "annual", 6)[0]
+
+
+def test_revenue_that_stops_early_is_flagged():
+    facts = {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [annual("2017-12-31", 1e9)]}},
+                                   "NetIncomeLoss": {"units": {"USD": [annual("2025-12-31", 1e8)]}}}}}
+    assert "2017-12-31" in F.coverage_warning(facts, date(2026, 12, 22))
+
+
+def test_exhibit_list_is_not_filed_as_the_financial_statements(tmp_path):
+    text = "\n".join(["**Item 1. Business**", FILLER, "**Item 7. Management's Discussion and Analysis**", FILLER,
+                      "**Item 15. Exhibits and Financial Statement Schedules**", FILLER])
+    meta = {"ticker": "TST", "form": "10-K", "report_date": "2025-12-31", "filed": "2026-02-15"}
+    written = process_10k(text, meta, tmp_path, (), True)
+    assert [w["filename"] for w in written] == ["TST_FYE2025-12-31_10-K_Full.md"]
+    assert "Financial Statements" in written[0]["warning"]

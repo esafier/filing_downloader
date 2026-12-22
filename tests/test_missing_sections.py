@@ -88,6 +88,7 @@ def test_statements_after_item_16_are_used_when_item_8_is_a_stub(tmp_path):
         "**Item 8. Financial Statements**", "See the index on page F-1.",
         "**Item 15. Exhibits**", FILLER,
         "**Item 16. Form 10-K Summary**", "None.", "CONSOLIDATED BALANCE SHEETS", FILLER, FILLER,
+        "| Net cash provided by operating activities | 10 |",
         "**Notes to Consolidated Financial Statements**", FILLER,
     ])
     written = process_10k(text, meta(), tmp_path)

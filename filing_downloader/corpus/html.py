@@ -25,24 +25,46 @@ def _cell_text(cell):
 OPENERS = {"$", "US$", "C$", "\u20ac", "\u00a3", "\u00a5", "(", "$("}
 CLOSERS = {")", "%", ")%", "%)"}
 
+# What a symbol may join: digits or a dash, with any symbols and footnote marks.
+FIGURE = re.compile(r"(US|C)?[$\u20ac\u00a3\u00a5(+\-\u2010-\u2015\u2212 ]*"
+                    r"(\d[\d,.]*|\.\d+|(?<=[\-\u2010-\u2015\u2212]))[)% ]*(\(\w{1,2}\))?")
+NOT_MEANINGFUL = {"nm", "n/m", "n/a", "na", "*"}
+YEAR = re.compile(r"(19|20)\d\d( \(\w{1,2}\))?")
+MAX_SYMBOL_GAP = 1  # empty columns allowed between a symbol and its number
+
+
+def _is_heading_row(row):
+    """
+    True for "2026 | % | 2025 | %", where a symbol is a column's heading and
+    not part of a number: every figure in the row is a year.
+    """
+    figures = [text for text in row[1:] if any(ch.isdigit() for ch in text) and FIGURE.fullmatch(text)]
+    return bool(figures) and all(YEAR.fullmatch(text) for text in figures)
+
 
 def _attach_symbols(row, reach):
     """
     Moves each lone symbol onto its number: "$" + "46,654" becomes "$46,654"
     in the "$" cell. reach[c] is the last column that cell c covers, and grows
-    to include the cell the number came from.
+    to include the cell the number came from. A symbol with no number beside
+    it stays where it is.
     """
-    for col, text in enumerate(row):
+    if _is_heading_row(row):
+        return
+    for col in range(len(row) - 1, -1, -1):  # right to left, so "$" "(" "5" builds up
+        text = row[col]
         if text in OPENERS:
             source = next((c for c in range(col + 1, len(row)) if row[c]), None)
-            if source is not None:
+            if (source is not None and source - reach[col] <= MAX_SYMBOL_GAP + 1
+                    and FIGURE.fullmatch(row[source])):
                 row[col] = text + row[source]
                 row[source] = ""
                 reach[col] = max(reach[col], reach[source])
     for col, text in enumerate(row):
         if text in CLOSERS:
             target = next((c for c in range(col - 1, -1, -1) if row[c]), None)
-            if target:  # never the label column
+            if (target and col - reach[target] <= MAX_SYMBOL_GAP + 1  # never the label column
+                    and (FIGURE.fullmatch(row[target]) or row[target].lower() in NOT_MEANINGFUL)):
                 row[target] += text
                 row[col] = ""
                 reach[target] = max(reach[target], reach[col])
@@ -296,12 +318,33 @@ def _render(soup):
     return "\n".join(lines)
 
 
+RAISED_STYLE = re.compile(r"vertical-align\s*:\s*super|(?<![-\w])top\s*:\s*-\s*[\d.]*[1-9]", re.I)
+FOOTNOTE_MARK = re.compile(r"\(?\s*(\d{1,2}|[a-zA-Z]|\d{1,2}(\s*,\s*\d{1,2})+)\s*\)?")
+
+
+def _is_raised(tag):
+    return tag.name == "sup" or bool(RAISED_STYLE.search(tag.get("style") or ""))
+
+
+def _bracket_footnote_marks(soup):
+    """
+    Writes a raised footnote mark as " (3)". Once the raising is gone,
+    198,942 with a small 3 after it would read as 198,9423.
+    """
+    for tag in soup.find_all(_is_raised):
+        mark = tag.get_text().strip()
+        if FOOTNOTE_MARK.fullmatch(mark):
+            tag.string = f" ({mark.strip('() ')})"
+
+
 def html_to_markdown(html_content):
     """Converts raw SEC filing HTML into Markdown text."""
     soup = BeautifulSoup(html_content, "html.parser")
 
     for tag in soup.find_all(["style", "script", "xbrl", "ix:header", "noscript"]):
         tag.decompose()
+
+    _bracket_footnote_marks(soup)
 
     # Swap each table for a marker, so its text is not emitted a second time.
     tables = {}

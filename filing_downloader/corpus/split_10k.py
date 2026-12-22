@@ -25,6 +25,7 @@ ITEM_PATTERN = re.compile(
 
 # An MD&A shorter than this is a pointer ("see Exhibit 13"), not the section.
 MIN_MDA_CHARS = 1000
+HAS_CASH_FLOWS = re.compile(r"\boperating\s+activities\b", re.I)
 
 # Which 10-K items make it into the corpus, and how each is treated.
 # Everything not listed is dropped: exhibit lists, signature pages, controls
@@ -192,12 +193,16 @@ def process_10k(text, meta, out_dir, skip_items=(), include_notes=True):
     # Many filers (NVIDIA among them) make Item 8 a one-line cross-reference
     # and put the statements under Item 15. Without this they would get no
     # financial statements and no notes at all. Others (LXU) print them after
-    # Item 16, so take whichever of the two is longer.
+    # Item 16. Only a section that holds the statements will do: Item 15 is
+    # otherwise a list of exhibits, and filing that as "Financials" hides a miss.
     item8 = sections.get("8", {}).get("text", "")
     if len(item8) < MIN_SECTION_CHARS * 4:
-        back = max((sections[item] for item in ("15", "16") if item in sections),
+        back = max((sections[item] for item in ("15", "16")
+                    if item in sections and HAS_CASH_FLOWS.search(sections[item]["text"])),
                    key=lambda section: len(section["text"]), default=None)
-        if back:
+        if back is None:
+            sections.pop("8", None)
+        else:
             sections["8"] = {"title": "Financial Statements (filed after Item 14)",
                              "text": back["text"]}
 

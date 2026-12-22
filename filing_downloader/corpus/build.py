@@ -471,39 +471,63 @@ def _update(company_folder, profile, redo_all):
             if path.exists():  # last run's file is still there, so still list it
                 written.append(_financials_record(path, cik, path.read_text(encoding="utf-8"), ""))
 
+    old_records = {rec["accession"]: rec for rec in profile.get("accessions", [])
+                   if isinstance(rec, dict)}
     new, kept, dropped = diff_filings(plan, profile.get("accessions", []), out_dir)
-    for record in dropped:
-        removed.extend(remove_files(out_dir, record["files"]))
+    first_time = [(kind, filing) for kind, filing in new if filing["accession"] not in old_records]
+    redo = [(kind, filing) for kind, filing in new if filing["accession"] in old_records]
+    print(f"\n  {len(new)} new filing(s) to process:" if new else "\n  No new filings.")
 
-    replacing = {}  # {accession: old record} for filings being done again
+    # New filings go first. One that fails is taken out of the working plan,
+    # so the filings it would have replaced keep their files until it arrives.
+    have = {kind: list(filings) for kind, filings in plan.items()}
+    failed_kinds, added = set(), []
+
+    def process(kind, filing):
+        added.extend(_process_planned(have, ticker, company_name, out_dir, [(kind, filing)],
+                                      written, records, errors, warnings))
+        return bool(records) and records[-1]["accession"] == filing["accession"]
+
+    def keep_as_is(record):
+        """Keeps a record and lists whichever of its files are still there."""
+        records.append(record)
+        written.extend(read_file_record(out_dir / name) for name in record["files"]
+                       if (out_dir / name).exists())
+
+    for kind, filing in first_time:
+        if not process(kind, filing):
+            failed_kinds.add(kind)
+            have[kind].remove(filing)
+
     for kind, filing, record in kept:
         # Made by older code, or its role grew (this 10-K is now the newest):
         # rebuild it whole.
         outdated = record.get("version", 0) < CORPUS_VERSION
-        if redo_all or outdated or needs_reprocessing(kind, filing, plan, record):
-            replacing[filing["accession"]] = record
-            new.append((kind, filing))
+        if redo_all or outdated or needs_reprocessing(kind, filing, have, record):
+            redo.append((kind, filing))
             continue
-        endings = superseded_suffixes(kind, filing, plan)
+        endings = superseded_suffixes(kind, filing, have)
         stale = [name for name in record["files"] if endings and name.endswith(endings)]
         removed.extend(remove_files(out_dir, stale))
         record["files"] = [name for name in record["files"] if name not in stale]
-        record["role"] = filing_role(kind, filing, plan)  # a shrunk role is the new baseline
-        written.extend(read_file_record(out_dir / name) for name in record["files"])
-        records.append(record)
+        record["role"] = filing_role(kind, filing, have)  # a shrunk role is the new baseline
+        keep_as_is(record)
 
-    print(f"\n  {len(new)} filing(s) to process:" if new else "\n  No new filings.")
-    added = _process_planned(plan, ticker, company_name, out_dir, new, written, records, errors,
-                             warnings)
-
-    done = {record["accession"] for record in records}
-    in_use = {item["filename"] for item in written}
-    for accession, old in replacing.items():
-        if accession in done:
+    if redo:
+        print(f"\n  {len(redo)} saved filing(s) to redo:")
+    for kind, filing in redo:
+        old = old_records[filing["accession"]]
+        if process(kind, filing):
+            in_use = {item["filename"] for item in written}
             removed.extend(remove_files(out_dir, [n for n in old["files"] if n not in in_use]))
         else:
-            records.append(old)
-            written.extend(read_file_record(out_dir / name) for name in old["files"])
+            keep_as_is(old)
+
+    for record in dropped:
+        if record["form"] in failed_kinds:
+            keep_as_is(record)  # its replacement did not download
+        else:
+            removed.extend(remove_files(out_dir, record["files"]))
 
     _finish(plan, written, out_dir, profile, records, company_folder)
     return written, {"added": added, "removed": removed, "errors": errors, "warnings": warnings}
@@ -518,7 +542,9 @@ def build_corpus(company_folder, profile):
     out_dir = company_folder / CORPUS_FOLDER_NAME
     _banner("BUILDING CORPUS", profile, out_dir, *_year_range(profile))
     written, summary = _update(company_folder, profile, redo_all=True)
-    _remove_leftovers(out_dir, {item["filename"] for item in written} | {f"{profile['ticker']}_00_INDEX.md"})
+    if not summary["errors"]:  # after a failure, an unlisted file may be the only copy
+        _remove_leftovers(out_dir, {item["filename"] for item in written}
+                          | {f"{profile['ticker']}_00_INDEX.md"})
 
     total_chars = sum(item["chars"] for item in written)
     print("\n" + "=" * 60)
