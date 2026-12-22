@@ -205,6 +205,8 @@ def refresh_one(folder, root=None):
         line += " | " + " ".join(details)
     if summary["errors"]:
         line += " | " + "; ".join(summary["errors"])
+    if summary.get("warnings"):
+        line += " | WARNING: " + "; ".join(summary["warnings"])
     return line
 
 

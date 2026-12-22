@@ -8,7 +8,7 @@ its own item order.
 import re
 
 from ..config import MIN_SECTION_CHARS
-from .common import (NOTES_HEADER, period_label, write_section,
+from .common import (NOTES_HEADER, period_label, write_section, write_whole_filing,
                      split_statements_and_notes, maybe_condense_mda)
 
 # Canonical 10-K item order. Used to reject out-of-sequence matches, which
@@ -22,6 +22,9 @@ ITEM_PATTERN = re.compile(
     r"^\**\s*ITEM\s+(\d{1,2}[A-C]?)\s*[\.\:\-–—]?\s*(.*?)\**\s*$",
     re.IGNORECASE,
 )
+
+# An MD&A shorter than this is a pointer ("see Exhibit 13"), not the section.
+MIN_MDA_CHARS = 1000
 
 # Which 10-K items make it into the corpus, and how each is treated.
 # Everything not listed is dropped: exhibit lists, signature pages, controls
@@ -39,8 +42,8 @@ TENK_KEEP = {
 def find_item_candidates(text):
     """
     Every line that looks like an 'Item N.' heading, as
-    (char_offset, item_number, heading_text). These are CANDIDATES: the table
-    of contents produces a full set of false positives.
+    (char_offset, item_number, heading_text, is_bold). These are CANDIDATES:
+    the table of contents produces a full set of false positives.
     """
     candidates = []
     offset = 0
@@ -49,7 +52,7 @@ def find_item_candidates(text):
         if match:
             item = match.group(1).upper()
             title = match.group(2).strip().strip("*").strip()
-            candidates.append((offset, item, title))
+            candidates.append((offset, item, title, line.lstrip().startswith("**")))
         offset += len(line)
     return candidates
 
@@ -63,15 +66,24 @@ def split_by_item(text, item_order):
     line, and the section must be at least MIN_SECTION_CHARS long. Then the
     canonical order is enforced so anything still out of place is dropped.
 
+    A cross-reference can pass all of that when a filing breaks its lines
+    mid-paragraph, and one false "Item 9A" hides every item before it. Real
+    headings are nearly always bold and cross-references are not, so the bold
+    lines are tried alone first; the plain ones are used only if they find more.
+
     Returns {} if no believable set of sections is found; the caller then
     writes the filing whole rather than producing wrong splits.
     """
     candidates = find_item_candidates(text)
-    if not candidates:
-        return {}
+    bold_only = _split_at([c for c in candidates if c[3]], text, item_order)
+    every_line = _split_at(candidates, text, item_order)
+    return every_line if len(every_line) > len(bold_only) else bold_only
 
+
+def _split_at(candidates, text, item_order):
+    """Cuts the text at the candidates that survive the length and order rules."""
     sized = []
-    for index, (start, item, title) in enumerate(candidates):
+    for index, (start, item, title, _) in enumerate(candidates):
         end = candidates[index + 1][0] if index + 1 < len(candidates) else len(text)
         if end - start >= MIN_SECTION_CHARS:
             sized.append((start, end, item, title))
@@ -181,12 +193,25 @@ def process_10k(text, meta, out_dir, skip_items=(), include_notes=True):
 
     # Many filers (NVIDIA among them) make Item 8 a one-line cross-reference
     # and put the statements under Item 15. Without this they would get no
-    # financial statements and no notes at all.
-    if "15" in sections:
-        item8 = sections.get("8", {}).get("text", "")
-        if len(item8) < MIN_SECTION_CHARS * 4:
-            sections["8"] = {"title": "Financial Statements (filed under Item 15)",
-                             "text": sections["15"]["text"]}
+    # financial statements and no notes at all. Others (LXU) print them after
+    # Item 16, so take whichever of the two is longer.
+    item8 = sections.get("8", {}).get("text", "")
+    if len(item8) < MIN_SECTION_CHARS * 4:
+        back = max((sections[item] for item in ("15", "16") if item in sections),
+                   key=lambda section: len(section["text"]), default=None)
+        if back:
+            sections["8"] = {"title": "Financial Statements (filed after Item 14)",
+                             "text": back["text"]}
+
+    missing = []
+    if len(sections.get("7", {}).get("text", "")) < MIN_MDA_CHARS:
+        missing.append("MD&A (Item 7)")
+    if "8" not in sections:
+        missing.append("Financial Statements (Item 8)")
+    if missing:
+        write_whole_filing(out_dir, f"{ticker}_{label}_{form}_Full.md", base_fields, form,
+                           missing, text, written)
+        return written
 
     mda_parts = []
     for item, (suffix, section_name, mode) in TENK_KEEP.items():

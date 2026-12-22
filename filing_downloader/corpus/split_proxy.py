@@ -7,9 +7,10 @@ voting mechanics, auditor ratification) is dropped.
 """
 
 import re
+from collections import Counter
 
 from ..config import MIN_SECTION_CHARS
-from .common import period_label, write_section
+from .common import period_label, write_section, write_whole_filing
 from .split_10k import _base_fields
 
 PROXY_SECTIONS = [
@@ -20,25 +21,58 @@ PROXY_SECTIONS = [
     ("Governance", re.compile(r"(corporate\s+governance|board\s+of\s+directors)", re.I)),
 ]
 
-# A proxy section that runs past this is spilling into the next topic
-# because its end heading was missed. Proxy detail is the least valuable
-# content in the corpus, so it is bounded hard.
-MAX_PROXY_SECTION_CHARS = 30000
+# The pay discussion runs until one of these. Other keywords inside it ("Role
+# of the Board of Directors") are its own subheadings, not new sections.
+CDA_END = re.compile(r"compensation\s+committee\s+report", re.I)
+
+# Bold lines that name the board but start some other topic. They end the
+# section before them; what follows them is not kept.
+OTHER_TOPIC = re.compile(r"(audit\s+committee\s+report|report\s+of\s+the\s+audit\s+committee"
+                         r"|recommends?\s+a\s+vote|(adopted|amended)\s+by\s+the\s+board)", re.I)
+
+# A contents row or a bare heading, not a sentence that mentions the phrase.
+CDA_LISTED = re.compile(r"^[|*\s]*compensation\s+discussion\s+and\s+analysis[|*\s\d.]*$", re.I | re.M)
+
+# A bold line repeated this often is the running header on every page.
+RUNNING_HEADER_REPEATS = 4
+
+# A proxy section that runs past its limit is spilling into the next topic
+# because its end heading was missed. The pay sections get more room: a full
+# pay discussion runs to about 60K.
+MAX_PROXY_SECTION_CHARS = 60000
+MAX_PAY_SECTION_CHARS = 100000
+PAY_SECTIONS = ("CDA", "SummaryComp")
 
 
 def split_proxy(text):
     """Splits a DEF 14A into {name: body} for the sections worth keeping."""
     lines = text.splitlines(keepends=True)
 
+    repeats = Counter(line.strip() for line in lines)
+
     hits = []
     offset = 0
+    current = None
+    seen_headers = set()
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("**") and len(stripped) < 250:
-            for name, pattern in PROXY_SECTIONS:
-                if pattern.search(stripped):
-                    hits.append((offset, name))
-                    break
+        if stripped.startswith("**") and len(stripped) < 250 and stripped not in seen_headers:
+            if repeats[stripped] >= RUNNING_HEADER_REPEATS:
+                seen_headers.add(stripped)  # only its first appearance is a heading
+            name = next((n for n, pattern in PROXY_SECTIONS if pattern.search(stripped)), None)
+            if current == "CDA":
+                if CDA_END.search(stripped):
+                    name = "other"
+                elif name not in PAY_SECTIONS:
+                    name = None
+            elif OTHER_TOPIC.search(stripped):
+                name = "other"
+            # A table and its narrative, or a section and its subheading, are
+            # one section. (A second CDA heading is a restart: the first was a
+            # contents line.)
+            if name and (name != current or name == "CDA"):
+                hits.append((offset, name))
+                current = name
         offset += len(line)
     if not hits:
         return {}
@@ -47,15 +81,16 @@ def split_proxy(text):
     for index, (start, name) in enumerate(hits):
         end = hits[index + 1][0] if index + 1 < len(hits) else len(text)
         body = text[start:end].strip()
-        if len(body) < MIN_SECTION_CHARS:
+        if name == "other" or len(body) < MIN_SECTION_CHARS:
             continue
         # Later, longer occurrence beats an earlier table-of-contents hit
         if name not in sections or len(body) > len(sections[name]):
             sections[name] = body
 
     for name, body in list(sections.items()):
-        if len(body) > MAX_PROXY_SECTION_CHARS:
-            sections[name] = body[:MAX_PROXY_SECTION_CHARS] + "\n\n_[section truncated - see source filing]_"
+        limit = MAX_PAY_SECTION_CHARS if name in PAY_SECTIONS else MAX_PROXY_SECTION_CHARS
+        if len(body) > limit:
+            sections[name] = body[:limit] + "\n\n_[section truncated - see source filing]_"
     return sections
 
 
@@ -72,6 +107,10 @@ def process_proxy(text, meta, out_dir):
                       dict(base_fields, section="Proxy statement (unsplit)"),
                       "_Section splitting failed on this proxy; full text kept._\n\n" + text,
                       written)
+        return written
+    if "CDA" not in sections and CDA_LISTED.search(text):
+        write_whole_filing(out_dir, f"{ticker}_{label}_DEF14A_Full.md", base_fields, meta["form"],
+                           ["Compensation Discussion and Analysis"], text, written)
         return written
     for name, body in sections.items():
         write_section(out_dir, f"{ticker}_{label}_DEF14A_{name}.md",

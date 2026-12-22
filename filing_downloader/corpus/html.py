@@ -8,7 +8,7 @@ Two things this does that a plain get_text() does not:
 """
 
 import re
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 from ..config import MAX_TABLE_COLS
 
@@ -111,6 +111,73 @@ def _is_bold_tag(tag):
     return bool(style and BOLD_STYLE.search(style))
 
 
+# Tags that start a new line on the page. Text on either side of one is never
+# the same heading.
+BLOCK_TAGS = {"p", "div", "br", "hr", "li", "ul", "ol", "table", "tr", "td", "th",
+              "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "body"}
+
+# "Item 1" + "Business" or "Item 7." + "MD&A": two spans whose gap is drawn by
+# CSS, not by a space in the text. Joined bare, the first would read "Item 1B".
+GLUED_LEFT = re.compile(r"(\d[A-C]?|[.:])$")
+GLUED_RIGHT = re.compile(r"^[A-Z][A-Za-z&]")
+
+MAX_HEADING_CHARS = 250
+
+
+def _join_pieces(pieces):
+    """
+    Joins text pieces the way a browser draws them: no space is invented
+    between them, because filers cut words in half ("Ite" + "m 8.").
+    """
+    joined = ""
+    for piece in pieces:
+        if GLUED_LEFT.search(joined) and GLUED_RIGHT.match(piece):
+            joined += " "
+        joined += piece
+    return re.sub(r"\s+", " ", joined).strip()
+
+
+def _text_pieces(node):
+    """The raw text pieces under a node, with a space where the page has a break."""
+    if isinstance(node, NavigableString):
+        return [str(node)]
+    pieces = []
+    for child in node.descendants:
+        if type(child) is NavigableString:  # not a Comment, which is a subclass
+            pieces.append(str(child))
+        elif getattr(child, "name", None) in BLOCK_TAGS:
+            pieces.append(" ")
+    return pieces
+
+
+def _is_inline(tag):
+    return tag.name not in BLOCK_TAGS and tag.find(list(BLOCK_TAGS)) is None
+
+
+def _bold_run(tag):
+    """
+    This bold tag plus the bold tags that follow it on the same line. Filers
+    often cut one heading into several spans, sometimes mid-word.
+    """
+    run = [tag]
+    if not _is_inline(tag):
+        return run
+    pending = []  # whitespace between spans; kept only if more bold follows
+    for node in tag.next_siblings:
+        if isinstance(node, NavigableString):
+            if type(node) is not NavigableString:
+                continue  # an HTML comment
+            if node.strip():
+                break
+            pending.append(node)
+        elif _is_bold_tag(node) and _is_inline(node):
+            run += pending + [node]
+            pending = []
+        else:
+            break
+    return run
+
+
 def html_to_markdown(html_content):
     """Converts raw SEC filing HTML into Markdown text."""
     soup = BeautifulSoup(html_content, "html.parser")
@@ -133,8 +200,13 @@ def html_to_markdown(html_content):
     for tag in list(soup.find_all(_is_bold_tag)):
         if tag.parent is None:
             continue  # already replaced as part of an ancestor
-        text = tag.get_text(separator=" ", strip=True)
-        if text and len(text) < 250:
+        run = _bold_run(tag)
+        text = _join_pieces([piece for node in run for piece in _text_pieces(node)])
+        if len(text) >= MAX_HEADING_CHARS and len(run) > 1:
+            run, text = [tag], _join_pieces(_text_pieces(tag))  # too long as one heading; mark the pieces
+        if text and len(text) < MAX_HEADING_CHARS:
+            for extra in run[1:]:
+                extra.extract()
             tag.replace_with(f"\n@@B@@{text}@@/B@@\n")
 
     raw_text = soup.get_text(separator="\n")

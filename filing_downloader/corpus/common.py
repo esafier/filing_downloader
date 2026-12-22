@@ -55,7 +55,20 @@ def write_section(out_dir, filename, meta_fields, body, written):
         "filed": meta_fields.get("filed", ""),
         "source": meta_fields.get("source", ""),
         "accession": meta_fields.get("accession", ""),
+        "warning": meta_fields.get("warning", ""),
     })
+
+
+def write_whole_filing(out_dir, filename, base_fields, form, missing, text, written):
+    """
+    Keeps a filing uncut because a section it must have was not found. The
+    warning goes in the front matter, so the index still shows it after later
+    refreshes, and in the record, so the run reports it.
+    """
+    warning = f"{' and '.join(missing)} not found in this {form}; whole filing kept instead"
+    write_section(out_dir, filename,
+                  dict(base_fields, section=f"{form} (unsplit)", warning=warning),
+                  f"_{warning}._\n\n" + text, written)
 
 
 # Where the notes begin. Matches "Note 1.", "NOTE 1 -", "(1) Organization",

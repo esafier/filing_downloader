@@ -213,11 +213,13 @@ def _describe(kind, filing):
     return f"{kind} (period end {filing.get('report_date', '?')})"
 
 
-def _process_planned(plan, ticker, company_name, out_dir, todo, written, records, errors):
+def _process_planned(plan, ticker, company_name, out_dir, todo, written, records, errors, warnings):
     """
     Runs process_one over (kind, filing) pairs, collecting written records
     and accession records. One bad filing never sinks the run; it is noted
-    in errors and retried next time because it is not recorded.
+    in errors and retried next time because it is not recorded. A filing kept
+    whole because a key section was not found is noted in warnings; it IS
+    recorded, since fetching the same document again would change nothing.
     """
     added = []
     for kind, filing in todo:
@@ -237,6 +239,10 @@ def _process_planned(plan, ticker, company_name, out_dir, todo, written, records
             print(f"Done ({len(files)} file(s))")
         elif kind != RELEASE_KIND:
             print("Done (nothing written)")
+        for item in files:
+            if item.get("warning"):
+                print(f"      WARNING: {item['warning']}")
+                warnings.append(f"{_describe(kind, filing)}: {item['warning']}")
         time.sleep(0.5)  # be polite to SEC.gov
     return added
 
@@ -305,6 +311,7 @@ def read_file_record(path):
         "section": fields.get("section", ""), "form": fields.get("form", ""),
         "period_end": fields.get("period_end", ""), "filed": fields.get("filed", ""),
         "source": fields.get("source", ""), "accession": fields.get("accession", ""),
+        "warning": fields.get("warning", ""),
     }
 
 
@@ -392,7 +399,7 @@ def build_corpus(company_folder, profile):
     _clear_corpus_folder(out_dir)
     _banner("BUILDING CORPUS", profile, out_dir, start_year, end_year)
 
-    written, records, errors = [], [], []
+    written, records, errors, warnings = [], [], [], []
     if "XBRL" in sections:
         _add_financials(cik, ticker, company_name, out_dir, written)
 
@@ -400,7 +407,7 @@ def build_corpus(company_folder, profile):
     todo = [(kind, filing) for kind, filings in plan.items() for filing in filings]
     if todo:
         print()
-    _process_planned(plan, ticker, company_name, out_dir, todo, written, records, errors)
+    _process_planned(plan, ticker, company_name, out_dir, todo, written, records, errors, warnings)
     _finish(plan, written, out_dir, profile, records, company_folder)
 
     total_chars = sum(item["chars"] for item in written)
@@ -408,6 +415,10 @@ def build_corpus(company_folder, profile):
     print(f"  CORPUS BUILT: {len(written) + 1} file(s)")
     print(f"  Size: {total_chars:,} chars (roughly {total_chars // 4:,} tokens)")
     print(f"  Folder: {out_dir}")
+    for message in errors:
+        print(f"  ERROR: {message}")
+    for message in warnings:
+        print(f"  WARNING: {message}")
     print("=" * 60)
     return len(written) + 1
 
@@ -419,7 +430,8 @@ def refresh_corpus(company_folder, profile):
     files, and the financials and index are regenerated.
 
     Updates profile["accessions"]. Returns a summary dict:
-      {"added": [filenames], "removed": [filenames], "errors": [messages]}
+      {"added": [filenames], "removed": [filenames], "errors": [messages],
+       "warnings": [messages]}
     """
     ticker, company_name, cik = profile["ticker"], profile["company"], int(profile["cik"])
     sections = set(profile["sections"])
@@ -428,7 +440,7 @@ def refresh_corpus(company_folder, profile):
     out_dir.mkdir(parents=True, exist_ok=True)
     _banner("REFRESHING CORPUS", profile, out_dir, start_year, end_year)
 
-    written, records, errors, removed = [], [], [], []
+    written, records, errors, removed, warnings = [], [], [], [], []
     if "XBRL" in sections:
         try:
             _add_financials(cik, ticker, company_name, out_dir, written)
@@ -460,9 +472,10 @@ def refresh_corpus(company_folder, profile):
         print(f"\n  {len(new)} new filing(s) to process:")
     else:
         print("\n  No new filings.")
-    added = _process_planned(plan, ticker, company_name, out_dir, new, written, records, errors)
+    added = _process_planned(plan, ticker, company_name, out_dir, new, written, records, errors,
+                             warnings)
     _finish(plan, written, out_dir, profile, records, company_folder)
 
     print(f"\n  REFRESHED {ticker}: {len(added)} file(s) added, {len(removed)} removed, "
-          f"{len(errors)} error(s)")
-    return {"added": added, "removed": removed, "errors": errors}
+          f"{len(errors)} error(s), {len(warnings)} warning(s)")
+    return {"added": added, "removed": removed, "errors": errors, "warnings": warnings}

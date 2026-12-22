@@ -93,6 +93,11 @@ def write_index(out_dir, ticker, company_name, written, limits_used, tier="full"
     for item in sorted(written, key=lambda i: i["filename"]):
         lines.append(f"| `{item['filename']}` | {item['form']} | {item['period_end']} | {item['section']} |")
 
+    flagged = [item for item in written if item.get("warning")]
+    if flagged:
+        lines += ["", "## Warnings", ""]
+        lines += [f"- `{item['filename']}`: {item['warning']}" for item in flagged]
+
     if tier == "full":
         lines += ["", "## What was deliberately left out", ""] + _left_out_lines(written)
 

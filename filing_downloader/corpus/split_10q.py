@@ -9,7 +9,7 @@ Statements).
 import re
 
 from ..config import MIN_SECTION_CHARS
-from .common import (NOTES_HEADER, period_label, write_section,
+from .common import (NOTES_HEADER, period_label, write_section, write_whole_filing,
                      split_statements_and_notes, maybe_condense_mda)
 from .split_10k import split_by_item, _base_fields
 
@@ -62,6 +62,16 @@ def process_10q(text, meta, out_dir, include_notes=True):
                       "_Section splitting failed on this 10-Q; full text kept._\n\n" + text,
                       written)
         return written
+
+    if "2" not in sections:
+        write_whole_filing(out_dir, f"{ticker}_{label}_10-Q_Full.md", base_fields, form,
+                           ["MD&A (Part I Item 2)"], text, written)
+        return written
+    if "1" not in sections:
+        # Some filers (WLTH) print the statements with no Item 1 heading.
+        # Whatever comes before the MD&A is Item 1.
+        before_mda = part_one[:part_one.index(sections["2"]["text"])]
+        sections["1"] = {"title": "Financial Statements", "text": before_mda.strip()}
 
     for item, (suffix, section_name) in TENQ_KEEP.items():
         if item not in sections:
