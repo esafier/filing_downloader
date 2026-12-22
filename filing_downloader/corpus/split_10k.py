@@ -185,10 +185,8 @@ def process_10k(text, meta, out_dir, skip_items=(), include_notes=True):
 
     sections = split_by_item(text, TENK_ITEM_ORDER)
     if not sections:
-        write_section(out_dir, f"{ticker}_{label}_{form}_Full.md",
-                      dict(base_fields, section=f"{form} (unsplit)"),
-                      f"_Section splitting failed on this {form}; full text kept._\n\n" + text,
-                      written)
+        write_whole_filing(out_dir, f"{ticker}_{label}_{form}_Full.md", base_fields, form,
+                           [], text, written)
         return written
 
     # Many filers (NVIDIA among them) make Item 8 a one-line cross-reference

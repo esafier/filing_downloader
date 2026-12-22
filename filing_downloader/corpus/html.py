@@ -12,12 +12,63 @@ from bs4 import BeautifulSoup, NavigableString
 
 from ..config import MAX_TABLE_COLS
 
+MAX_COLSPAN = 200  # a guard against nonsense values, not a layout limit
+
 
 def _cell_text(cell):
     """Flatten one table cell into a single clean line."""
-    text = cell.get_text(separator=" ", strip=True)
     # Pipes would break Markdown table syntax
-    return text.replace("|", "/").strip()
+    return _join_pieces(_text_pieces(cell)).replace("|", "/")
+
+
+# Filers give "$", ")" and "%" their own narrow cells. They belong to a number.
+OPENERS = {"$", "US$", "C$", "\u20ac", "\u00a3", "\u00a5", "(", "$("}
+CLOSERS = {")", "%", ")%", "%)"}
+
+
+def _attach_symbols(row, reach):
+    """
+    Moves each lone symbol onto its number: "$" + "46,654" becomes "$46,654"
+    in the "$" cell. reach[c] is the last column that cell c covers, and grows
+    to include the cell the number came from.
+    """
+    for col, text in enumerate(row):
+        if text in OPENERS:
+            source = next((c for c in range(col + 1, len(row)) if row[c]), None)
+            if source is not None:
+                row[col] = text + row[source]
+                row[source] = ""
+                reach[col] = max(reach[col], reach[source])
+    for col, text in enumerate(row):
+        if text in CLOSERS:
+            target = next((c for c in range(col - 1, -1, -1) if row[c]), None)
+            if target:  # never the label column
+                row[target] += text
+                row[col] = ""
+                reach[target] = max(reach[target], reach[col])
+
+
+def _merge_columns(rows, reaches):
+    """
+    Joins neighbouring columns that are one column on the page: "2026" spans
+    the "$" cell and the number cell, so both sit under it. Joined only when
+    no row uses both AND every cell on the left was drawn across the right
+    one. Without the second test two periods could be merged into one.
+    """
+    columns = [c for c in range(len(rows[0])) if any(row[c] for row in rows)]
+    index = 0
+    while index + 1 < len(columns):
+        left, right = columns[index], columns[index + 1]
+        filled = [i for i, row in enumerate(rows) if row[left]]
+        if all(not rows[i][right] and reaches[i][left] >= right for i in filled):
+            for i, row in enumerate(rows):
+                if row[right]:
+                    row[left] = row[right]
+                    reaches[i][left] = reaches[i][right]
+            columns.pop(index + 1)
+        else:
+            index += 1
+    return [[row[c] for c in columns] for row in rows]
 
 
 def table_to_markdown(table):
@@ -38,7 +89,8 @@ def table_to_markdown(table):
     if not rows:
         return None
 
-    grid = {}  # grid[(row, col)] = text, honouring rowspan/colspan
+    grid = {}   # grid[(row, col)] = text, honouring rowspan/colspan
+    reach = {}  # reach[(row, col)] = last column that cell covers
     for row_index, row in enumerate(rows):
         col_index = 0
         for cell in row.find_all(["td", "th"]):
@@ -49,39 +101,37 @@ def table_to_markdown(table):
                 rowspan = int(cell.get("rowspan", 1))
             except (TypeError, ValueError):
                 colspan = rowspan = 1
-            colspan = max(1, min(colspan, MAX_TABLE_COLS))
-            rowspan = max(1, min(rowspan, len(rows)))
+            colspan = max(1, min(colspan, MAX_COLSPAN))
+            rowspan = max(1, min(rowspan, len(rows) - row_index))
 
             text = _cell_text(cell)
             for row_offset in range(rowspan):
                 for col_offset in range(colspan):
-                    value = text if (row_offset == 0 and col_offset == 0) else ""
-                    grid[(row_index + row_offset, col_index + col_offset)] = value
+                    spot = (row_index + row_offset, col_index + col_offset)
+                    grid[spot] = text if (row_offset == 0 and col_offset == 0) else ""
+                    reach[spot] = col_index + colspan - 1
             col_index += colspan
 
     if not grid:
         return None
 
-    max_row = max(r for r, _ in grid)
-    max_col = max(c for _, c in grid)
-    table_rows = [[grid.get((r, c), "") for c in range(max_col + 1)] for r in range(max_row + 1)]
-
-    # Drop columns that are empty everywhere. SEC filings pad tables with
-    # spacer columns holding "$" or ")" which triples the width.
-    keep_cols = [
-        c for c in range(max_col + 1)
-        if any(row[c].strip() not in ("", "$", ")", "(") for row in table_rows)
-    ]
-    if not keep_cols:
-        return None
-    table_rows = [[row[c] for c in keep_cols] for row in table_rows]
-    table_rows = [row for row in table_rows if any(cell.strip() for cell in row)]
+    width = max(c for _, c in grid) + 1
+    table_rows, reaches = [], []
+    for r in range(len(rows)):
+        cells = [grid.get((r, c), "") for c in range(width)]
+        if any(cells):
+            table_rows.append(cells)
+            reaches.append([reach.get((r, c), c) for c in range(width)])
     if len(table_rows) < 2:
         return None
 
     # A "table" with no digits anywhere is almost always layout scaffolding
     if not any(any(ch.isdigit() for ch in cell) for row in table_rows for cell in row):
         return None
+
+    for row, row_reach in zip(table_rows, reaches):
+        _attach_symbols(row, row_reach)
+    table_rows = _merge_columns(table_rows, reaches)
 
     # Width check AFTER spacer columns are gone. Checking first rejected
     # essentially every real financial table (see tasks/lessons.md).
@@ -123,6 +173,9 @@ GLUED_RIGHT = re.compile(r"^[A-Z][A-Za-z&]")
 
 MAX_HEADING_CHARS = 250
 
+# Invisible characters some filers (IA, JAKK) put in every empty table cell.
+ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+
 
 def _join_pieces(pieces):
     """
@@ -134,7 +187,7 @@ def _join_pieces(pieces):
         if GLUED_LEFT.search(joined) and GLUED_RIGHT.match(piece):
             joined += " "
         joined += piece
-    return re.sub(r"\s+", " ", joined).strip()
+    return re.sub(r"\s+", " ", ZERO_WIDTH.sub("", joined)).strip()
 
 
 def _text_pieces(node):
@@ -178,6 +231,71 @@ def _bold_run(tag):
     return run
 
 
+PAGE_NUMBER = re.compile(r"\**\s*\d{1,4}\s*\**")
+TOKEN = re.compile(r"(@@TABLE\d+@@|@@B@@.*?@@/B@@)", re.S)
+HAS_WORD = re.compile(r"[A-Za-z]{3}")
+
+
+def _render(soup):
+    """
+    The page as text lines, broken only where a browser would break them.
+
+    Filers wrap every tagged number in its own element, so breaking at each
+    element cut sentences up and left "20" alone on a line, where it was then
+    removed as a page number. A page number is a number alone in its BLOCK,
+    and not in a table cell.
+    """
+    lines, current = [], []
+
+    def flush(in_cell=False):
+        line = _join_pieces(current)
+        current.clear()
+        if not line:
+            lines.append("")
+        elif in_cell or not PAGE_NUMBER.fullmatch(line):
+            lines.append(line)
+
+    def add_text(text):
+        for part in TOKEN.split(text):
+            if part.startswith("@@TABLE"):
+                flush()
+                lines.extend(["", part, ""])
+            elif part.startswith("@@B@@"):
+                heading = part[5:-6].strip()
+                # Bold inside a sentence is emphasis; bold at the start of a
+                # line (or after a bullet or number) is a heading.
+                if HAS_WORD.search(heading) and not HAS_WORD.search("".join(current)):
+                    flush(in_cell=True)
+                    lines.append(f"**{heading}**")
+                else:
+                    current.append(f"**{heading}**")
+            elif part:
+                current.append(part)
+
+    # An explicit stack: some filings nest deeper than Python can recurse.
+    stack = [(soup, False, False)]  # (node, is it inside a table cell, closing?)
+    while stack:
+        node, in_cell, closing = stack.pop()
+        if closing:
+            flush(in_cell)
+        elif isinstance(node, NavigableString):
+            if type(node) is NavigableString:  # not a Comment, which is a subclass
+                if node.find_parent("pre") is not None:
+                    for line in str(node).splitlines():
+                        current.append(line)
+                        flush(in_cell)
+                else:
+                    add_text(str(node))
+        else:
+            in_cell = in_cell or node.name in ("td", "th")
+            if node.name in BLOCK_TAGS:
+                flush(in_cell)
+                stack.append((node, in_cell, True))
+            stack.extend((child, in_cell, False) for child in reversed(node.contents))
+    flush()
+    return "\n".join(lines)
+
+
 def html_to_markdown(html_content):
     """Converts raw SEC filing HTML into Markdown text."""
     soup = BeautifulSoup(html_content, "html.parser")
@@ -185,16 +303,13 @@ def html_to_markdown(html_content):
     for tag in soup.find_all(["style", "script", "xbrl", "ix:header", "noscript"]):
         tag.decompose()
 
-    # Convert tables first, then REMOVE them from the tree so their text is
-    # not emitted a second time by get_text() below.
-    table_markers = {}
+    # Swap each table for a marker, so its text is not emitted a second time.
+    tables = {}
     for index, table in enumerate(soup.find_all("table")):
         markdown = table_to_markdown(table)
-        if markdown is None:
-            continue
-        marker = f"\n\n@@TABLE{index}@@\n\n"
-        table_markers[f"@@TABLE{index}@@"] = markdown
-        table.replace_with(marker)
+        if markdown is not None:
+            tables[f"@@TABLE{index}@@"] = markdown
+            table.replace_with(f"@@TABLE{index}@@")
 
     # Mark short bold runs as headings. A whole bold paragraph is not one.
     for tag in list(soup.find_all(_is_bold_tag)):
@@ -204,35 +319,25 @@ def html_to_markdown(html_content):
         text = _join_pieces([piece for node in run for piece in _text_pieces(node)])
         if len(text) >= MAX_HEADING_CHARS and len(run) > 1:
             run, text = [tag], _join_pieces(_text_pieces(tag))  # too long as one heading; mark the pieces
-        if text and len(text) < MAX_HEADING_CHARS:
+        if text and len(text) < MAX_HEADING_CHARS and "@@" not in text:
             for extra in run[1:]:
                 extra.extract()
-            tag.replace_with(f"\n@@B@@{text}@@/B@@\n")
+            # Spaces at the edges belong to the sentence, not to the bold text.
+            before, after = _edge_spaces(run)
+            tag.replace_with(f"{before}@@B@@{text}@@/B@@{after}")
 
-    raw_text = soup.get_text(separator="\n")
-    lines = [line.strip() for line in raw_text.splitlines()]
-    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
-    text = re.sub(r"@@B@@(.*?)@@/B@@", lambda m: f"**{m.group(1).strip()}**", text, flags=re.S)
+    text = strip_page_furniture(_render(soup))
+    text = re.sub(r"@@TABLE\d+@@", lambda m: tables[m.group(0)], text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
-    for marker, markdown in table_markers.items():
-        text = text.replace(marker, "\n\n" + markdown + "\n\n")
 
-    text = strip_page_furniture(text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
+def _edge_spaces(run):
+    raw = "".join(piece for node in run for piece in _text_pieces(node))
+    return " " if raw[:1].isspace() else "", " " if raw[-1:].isspace() else ""
 
 
 def strip_page_furniture(text):
-    """
-    Removes the running header/footer junk SEC filings repeat on every page:
-    "Table of Contents" lines and bare page numbers.
-    """
-    cleaned = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.lower() in ("table of contents", "table of contents.", "index"):
-            continue
-        if re.fullmatch(r"\**\s*\d{1,4}\s*\**", stripped):
-            continue
-        cleaned.append(line)
-    return "\n".join(cleaned)
+    """Removes the "Table of Contents" link SEC filings repeat on every page."""
+    furniture = ("table of contents", "table of contents.", "index")
+    return "\n".join(line for line in text.splitlines()
+                     if line.strip().strip("*").strip().lower() not in furniture)

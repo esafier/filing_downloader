@@ -57,10 +57,8 @@ def process_10q(text, meta, out_dir, include_notes=True):
     part_one = split_on_parts(text).get("I", text)
     sections = split_by_item(part_one, TENQ_PART1_ORDER)
     if not sections:
-        write_section(out_dir, f"{ticker}_{label}_10-Q_Full.md",
-                      dict(base_fields, section="10-Q (unsplit)"),
-                      "_Section splitting failed on this 10-Q; full text kept._\n\n" + text,
-                      written)
+        write_whole_filing(out_dir, f"{ticker}_{label}_10-Q_Full.md", base_fields, form,
+                           [], text, written)
         return written
 
     if "2" not in sections:

@@ -66,9 +66,9 @@ LIGHT_SECTIONS = ["XBRL"]
 
 DEFAULT_YEARS_BACK = 3
 
-# A table wider than this is almost always page-layout scaffolding rather
-# than data. Those are left as plain text.
-MAX_TABLE_COLS = 10
+# A table wider than this is left as plain text. Set high on purpose: at 10,
+# real tables (equity statements, multi-period results) lost their columns.
+MAX_TABLE_COLS = 60
 
 # A "section" shorter than this is a table-of-contents line or a cross
 # reference, not a real section.

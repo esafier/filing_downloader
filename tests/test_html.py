@@ -24,7 +24,7 @@ def test_bold_span_becomes_markdown_heading():
 
 def test_table_becomes_pipe_table_with_spacer_columns_removed():
     text = html_to_markdown(SAMPLE)
-    assert "| Revenue | 130,497 | 60,922 |" in text
+    assert "| Revenue | $130,497 | 60,922 |" in text
     assert "| --- |" in text
     # The "$" spacer column must not survive as its own column
     assert "| $ |" not in text

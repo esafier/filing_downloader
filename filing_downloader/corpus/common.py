@@ -37,8 +37,7 @@ def period_label(report_date, form):
     """
     if not report_date or len(report_date) < 10:
         return "UnknownPeriod"
-    prefix = "QE" if form == "10-Q" else "FYE"
-    return f"{prefix}{report_date}"
+    return f"{'QE' if form == '10-Q' else 'FYE'}{report_date}"
 
 
 def write_section(out_dir, filename, meta_fields, body, written):
@@ -61,11 +60,13 @@ def write_section(out_dir, filename, meta_fields, body, written):
 
 def write_whole_filing(out_dir, filename, base_fields, form, missing, text, written):
     """
-    Keeps a filing uncut because a section it must have was not found. The
-    warning goes in the front matter, so the index still shows it after later
+    Keeps a filing uncut because a section it must have was not found (or,
+    with missing empty, because no sections were found at all). The warning
+    goes in the front matter, so the index still shows it after later
     refreshes, and in the record, so the run reports it.
     """
-    warning = f"{' and '.join(missing)} not found in this {form}; whole filing kept instead"
+    what = " and ".join(missing) if missing else "Section headings"
+    warning = f"{what} not found in this {form}; whole filing kept instead"
     write_section(out_dir, filename,
                   dict(base_fields, section=f"{form} (unsplit)", warning=warning),
                   f"_{warning}._\n\n" + text, written)
@@ -73,15 +74,20 @@ def write_whole_filing(out_dir, filename, base_fields, form, missing, text, writ
 
 # Where the notes begin. Matches "Note 1.", "NOTE 1 -", "(1) Organization",
 # "1. Summary of Significant Accounting Policies", and the header "Notes to
-# Consolidated Financial Statements".
+# Consolidated Financial Statements". A bare "(1)" is not enough: that is how
+# footnotes under a statement start.
+FIRST_NOTE_TITLE = r"(organization|summary|basis|description|nature|business|significant|general|the\s+company)\b"
 NOTES_START = re.compile(
     r"^\**\s*(notes?\s+to\s+(the\s+)?(consolidated\s+|condensed\s+)*"
     r"(unaudited\s+)?financial\s+statements"
     r"|note\s*1\b"
-    r"|\(\s*1\s*\)\s*\w"
-    r"|1\s*[\.\-]\s*(organization|summary|basis|description|nature)\b)",
+    r"|\(\s*1\s*\)\s*" + FIRST_NOTE_TITLE +
+    r"|1\s*[\.\-]\s*" + FIRST_NOTE_TITLE + r")",
     re.IGNORECASE,
 )
+
+# A row of the cash flow statement, which always comes before the notes.
+CASH_FLOW_ROW = re.compile(r"^\|.*\boperating\s+activities\b", re.IGNORECASE)
 
 
 def split_statements_and_notes(item_text):
@@ -91,10 +97,14 @@ def split_statements_and_notes(item_text):
     Every note is kept verbatim. Splitting at ONE point means the two files
     can never overlap or leave a gap. If the start of the notes cannot be
     found, notes comes back None and the statements keep everything.
+
+    The split never lands before the cash flow statement: older filings keep
+    only the statements half, so a split that is too early loses statements.
     """
     lines = item_text.splitlines()
+    earliest = next((i for i, line in enumerate(lines) if CASH_FLOW_ROW.match(line)), 0)
     for index, line in enumerate(lines):
-        if not NOTES_START.match(line.strip()):
+        if index < earliest or not NOTES_START.match(line.strip()):
             continue
         statements = "\n".join(lines[:index]).strip()
         # A match this early is the section's own table of contents, not the
