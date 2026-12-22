@@ -56,7 +56,7 @@ def list_prior_work(company_folder):
 
 
 def write_index(out_dir, ticker, company_name, written, limits_used, tier="full",
-                company_folder=None, prior_work=None):
+                company_folder=None, prior_work=None, warnings=()):
     if prior_work is None:
         prior_work = list_prior_work(company_folder if company_folder is not None else out_dir.parent)
     total_chars = sum(item["chars"] for item in written)
@@ -67,7 +67,7 @@ def write_index(out_dir, ticker, company_name, written, limits_used, tier="full"
     lines = [
         f"# {ticker} - {company_name}: corpus index",
         "",
-        "Read this first. It lists every document in this project and what it covers.",
+        "Read this first. It lists every corpus document and what it covers.",
         "`RESEARCH_GUIDE.md` in the folder above says where to look for everything else",
         "and where to write outputs.",
         "",
@@ -77,6 +77,7 @@ def write_index(out_dir, ticker, company_name, written, limits_used, tier="full"
         f"- Files: {len(written)}",
         f"- Total size: {total_chars:,} characters (roughly {approx_tokens:,} tokens)",
         "",
+        *_warning_lines(written, warnings),
         "## Coverage",
         "",
         f"- Annual reports: {limits_used.get('10-K', 0)}",
@@ -102,8 +103,9 @@ def write_index(out_dir, ticker, company_name, written, limits_used, tier="full"
     lines += [f"- {item}" for item in QUARTR_ITEMS]
 
     lines += ["", "## Prior work in this folder", "",
-              "Memos, earnings notes and models already written for this name. Read the",
-              "relevant ones before starting new work so views stay consistent.", ""]
+              "Memos, earnings notes and models already written for this name. Form your own",
+              "read of the evidence before opening them (see Order of work in",
+              "`RESEARCH_GUIDE.md`), then test them against it.", ""]
     if prior_work:
         lines += ["| File | Modified |", "| --- | --- |"]
         lines += [f"| `{name}` | {modified} |" for name, modified in prior_work]
@@ -112,6 +114,13 @@ def write_index(out_dir, ticker, company_name, written, limits_used, tier="full"
     lines.append("")
 
     (out_dir / f"{ticker}_00_INDEX.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _warning_lines(written, warnings):
+    """Known problems, near the top so they are read before the figures."""
+    lines = [f"- {message}" for message in warnings]
+    lines += [f"- `{item['filename']}`: {item['warning']}" for item in written if item.get("warning")]
+    return ["## Warnings", "", *lines, ""] if lines else []
 
 
 def _left_out_lines(written):
@@ -127,7 +136,8 @@ def _left_out_lines(written):
         f"- **Full notes, verbatim, for the newest reports only:** {notes_periods or 'none'}.",
         "  Older 10-Ks and 10-Qs keep their statements but not their notes - the",
         "  newest 10-K repeats the prior year. Within those `Notes` files nothing is",
-        "  filtered, so a topic missing there wasn't disclosed.",
+        "  filtered. For anything else, \"not in these files\" does not mean \"not",
+        "  disclosed\"; check the full filing.",
         "- **Business (Item 1) is kept from the newest 10-K only**; it barely",
         "  changes year to year.",
         "- **10-Qs keep only MD&A, the financial statements and their notes** - the",

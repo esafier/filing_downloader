@@ -112,7 +112,7 @@ def test_second_refresh_is_a_no_op(ticker_folder):
     assert {r["accession"] for r in profile["accessions"]} == {"K1", "Q1"}
 
     second = build.refresh_corpus(ticker_folder["folder"], profile)
-    assert second == {"added": [], "removed": [], "errors": []}
+    assert second == {"added": [], "removed": [], "errors": [], "warnings": []}
     # the index is regenerated and lists the kept files
     index = (ticker_folder["corpus"] / "TST_00_INDEX.md").read_text(encoding="utf-8")
     assert "TST_FYE2025-01-26_10-K_07_MDA.md" in index
@@ -403,7 +403,7 @@ def test_filing_without_notes_file_is_not_reprocessed_every_refresh(ticker_folde
     first = build.refresh_corpus(ticker_folder["folder"], profile)
     assert "TST_FYE2025-12-31_10-K_07_MDA.md" in first["added"]
     second = build.refresh_corpus(ticker_folder["folder"], profile)
-    assert second == {"added": [], "removed": [], "errors": []}
+    assert second == {"added": [], "removed": [], "errors": [], "warnings": []}
 
 
 def test_old_manifest_without_roles_is_not_mass_reprocessed(ticker_folder):

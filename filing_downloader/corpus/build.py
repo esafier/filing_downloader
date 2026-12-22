@@ -4,8 +4,9 @@ splitters, writes the index.
 
 Two entry points:
 
-  build_corpus    wipe and rebuild (add / rebuild). Only .md files inside the
-                  corpus folder are ever deleted.
+  build_corpus    redo everything (add / rebuild). Only .md files inside the
+                  corpus folder are ever deleted, and only once their
+                  replacements are written.
   refresh_corpus  incremental (the weekly job). Compares EDGAR against the
                   accessions recorded in _ticker.json, processes only new
                   filings, removes the files of filings that fell outside the
@@ -15,6 +16,7 @@ Both record what they wrote in profile["accessions"] (see profile.py) so the
 next refresh knows which files belong to which filing.
 """
 
+import re
 import time
 from datetime import date
 
@@ -32,6 +34,10 @@ from .index import write_index
 # The filing kinds a corpus can hold. "8-K" means earnings releases only.
 SECTION_FORMS = ("10-K", "10-Q", "DEF 14A")
 RELEASE_KIND = "8-K"
+
+# Raise this when a fix changes what the corpus files contain. The next weekly
+# refresh then redoes every filing once, so fixes reach old files too.
+CORPUS_VERSION = 2
 
 
 def select_filings(filings, limit):
@@ -185,14 +191,15 @@ def process_one(kind, filing, ticker, company_name, out_dir, plan):
     network or parsing failure; the caller decides what that means.
     """
     if kind == RELEASE_KIND:
-        url = edgar.find_press_release_url(filing)
-        if url is None:
-            print("Skipped (no EX-99 press release exhibit)")
+        found = edgar.find_press_release(filing)
+        if found is None:
+            print("Skipped (no press release exhibit)")
             return []
+        exhibit, url = found
         time.sleep(0.2)
         html = edgar.fetch_document(url, timeout=60)
         meta = {"ticker": ticker, "company": company_name, "filed": filing["filing_date"],
-                "accession": filing["accession"], "url": url}
+                "accession": filing["accession"], "url": url, "exhibit": exhibit}
         return process_earnings_release(html, meta, out_dir)
 
     skip_items, include_notes = filing_flags(kind, filing, plan)
@@ -213,11 +220,13 @@ def _describe(kind, filing):
     return f"{kind} (period end {filing.get('report_date', '?')})"
 
 
-def _process_planned(plan, ticker, company_name, out_dir, todo, written, records, errors):
+def _process_planned(plan, ticker, company_name, out_dir, todo, written, records, errors, warnings):
     """
     Runs process_one over (kind, filing) pairs, collecting written records
     and accession records. One bad filing never sinks the run; it is noted
-    in errors and retried next time because it is not recorded.
+    in errors and retried next time because it is not recorded. A filing kept
+    whole because a key section was not found is noted in warnings; it IS
+    recorded, since fetching the same document again would change nothing.
     """
     added = []
     for kind, filing in todo:
@@ -232,11 +241,16 @@ def _process_planned(plan, ticker, company_name, out_dir, todo, written, records
         written.extend(files)
         names = [item["filename"] for item in files]
         added.extend(names)
-        records.append(accession_record(kind, filing, names, role=filing_role(kind, filing, plan)))
+        records.append(accession_record(kind, filing, names, role=filing_role(kind, filing, plan),
+                                        version=CORPUS_VERSION))
         if files:
             print(f"Done ({len(files)} file(s))")
         elif kind != RELEASE_KIND:
             print("Done (nothing written)")
+        for item in files:
+            if item.get("warning"):
+                print(f"      WARNING: {item['warning']}")
+                warnings.append(f"{_describe(kind, filing)}: {item['warning']}")
         time.sleep(0.5)  # be polite to SEC.gov
     return added
 
@@ -249,25 +263,30 @@ def _financials_filename(ticker):
     return f"{ticker}_00_Financials_Timeseries.md"
 
 
+def _financials_record(path, cik, text, warning):
+    """The index entry for the time series, which has no front matter."""
+    return {
+        "filename": path.name, "chars": len(text),
+        "section": "Derived financial statements", "form": "XBRL",
+        "period_end": "multi-period",
+        "source": f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json",
+        "accession": "", "warning": warning,
+    }
+
+
 def _add_financials(cik, ticker, company_name, out_dir, written):
     """Regenerates the XBRL time series. Always rewritten; never stale."""
     print("\n  Building financial statement time series from SEC XBRL...", end=" ")
     path = out_dir / _financials_filename(ticker)
-    financials = build_financials_timeseries(cik, ticker, company_name)
+    financials, warning = build_financials_timeseries(cik, ticker, company_name)
     if not financials:
         print("Skipped (no XBRL data).")
         if path.exists():
             path.unlink()
         return
     path.write_text(financials, encoding="utf-8")
-    written.append({
-        "filename": path.name, "chars": len(financials),
-        "section": "Derived financial statements", "form": "XBRL",
-        "period_end": "multi-period",
-        "source": f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json",
-        "accession": "",
-    })
-    print("Done!")
+    written.append(_financials_record(path, cik, financials, warning))
+    print("Done!" + (f"\n      WARNING: {warning}" if warning else ""))
 
 
 def _limits_used(plan, records):
@@ -305,6 +324,7 @@ def read_file_record(path):
         "section": fields.get("section", ""), "form": fields.get("form", ""),
         "period_end": fields.get("period_end", ""), "filed": fields.get("filed", ""),
         "source": fields.get("source", ""), "accession": fields.get("accession", ""),
+        "warning": fields.get("warning", ""),
     }
 
 
@@ -345,14 +365,14 @@ def diff_filings(plan, records, out_dir):
     return new, kept, dropped
 
 
-def _clear_corpus_folder(out_dir):
-    if out_dir.exists():
-        for existing in out_dir.iterdir():
-            if existing.is_file() and existing.suffix.lower() == ".md":
+def _remove_leftovers(out_dir, keep):
+    """Clears .md files a full build did not write. Anything else is left alone."""
+    for existing in out_dir.iterdir():
+        if existing.is_file() and existing.suffix.lower() == ".md":
+            if existing.name not in keep:
                 existing.unlink()
-            else:
-                print(f"  NOTE: leaving non-Markdown file in place: {existing.name}")
-    out_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            print(f"  NOTE: leaving non-Markdown file in place: {existing.name}")
 
 
 def _year_range(profile):
@@ -371,43 +391,170 @@ def _banner(title, profile, out_dir, start_year, end_year):
 def _finish(plan, written, out_dir, profile, records, company_folder):
     write_index(out_dir, profile["ticker"], profile["company"], written,
                 _limits_used(plan, records), tier=profile["tier"],
-                company_folder=company_folder)
+                company_folder=company_folder,
+                warnings=folder_warnings(company_folder, profile, plan, records))
     profile["accessions"] = sorted(records, key=lambda r: r.get("filed", ""), reverse=True)
+
+
+# ------------------------------------------------------------------
+# Warnings about the folder as a whole
+# ------------------------------------------------------------------
+
+GENERIC_NAME_WORDS = {"inc", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "llc",
+                      "holdings", "holding", "group", "the", "and", "class", "sa", "nv", "de"}
+
+
+def names_disagree(folder_name, company_name):
+    """
+    True when the folder and the SEC company share no real word, which means
+    the ticker belongs to someone else ("STC - Stack Capital" was filled with
+    Stewart Information Services). A renamed company also trips this.
+    """
+    def words(name):
+        cleaned = re.sub(r"[^a-z0-9 ]", "", name.lower().replace("-", " "))
+        return [w for w in cleaned.split() if w not in GENERIC_NAME_WORDS]
+    folder_words = words(folder_name.split(" - ", 1)[-1])
+    company_words = words(company_name)
+    if not folder_words or not company_words:
+        return False
+    # Joined up too, so "Inter Parfums" matches "INTERPARFUMS".
+    if "".join(folder_words)[:6] == "".join(company_words)[:6]:
+        return False
+    return not set(folder_words) & set(company_words)
+
+
+def folder_warnings(company_folder, profile, plan, records):
+    """Problems no single file can carry. They go at the top of the index."""
+    warnings = []
+    if names_disagree(company_folder.name, profile["company"]):
+        warnings.append(f"This folder is named \"{company_folder.name}\" but {profile['ticker']} at the SEC "
+                        f"is {profile['company']}. Check it is the right company before using any "
+                        "figure here.")
+    reports = [form for form in ("10-K", "10-Q") if form in plan]
+    if reports and not any(plan[form] for form in reports):
+        warnings.append(f"No {' or '.join(reports)} on EDGAR for this company (foreign filers use 20-F, "
+                        "40-F and 6-K, which are not downloaded). Use Quartr for its reports.")
+    empty = [r["filed"] for r in records if r["form"] == RELEASE_KIND and not r["files"]]
+    if empty:
+        warnings.append(f"No press release could be found in the earnings 8-K(s) filed "
+                        f"{', '.join(sorted(empty))}. Use Quartr for those.")
+    return warnings
 
 
 # ------------------------------------------------------------------
 # Entry points
 # ------------------------------------------------------------------
 
-def build_corpus(company_folder, profile):
+def _update(company_folder, profile, redo_all):
     """
-    Wipes the corpus folder and builds it from scratch per the profile.
-    Updates profile["accessions"]. Returns the number of files written
-    including the index.
+    The one path behind build and refresh. redo_all processes every planned
+    filing again; otherwise only new ones.
+
+    Nothing is deleted until its replacement is written. If EDGAR fails part
+    way through, the old files and their records stay and are retried.
     """
     ticker, company_name, cik = profile["ticker"], profile["company"], int(profile["cik"])
     sections = set(profile["sections"])
     start_year, end_year = _year_range(profile)
     out_dir = company_folder / CORPUS_FOLDER_NAME
-    _clear_corpus_folder(out_dir)
-    _banner("BUILDING CORPUS", profile, out_dir, start_year, end_year)
 
-    written, records, errors = [], [], []
+    plan = plan_filings(cik, sections, start_year, end_year)  # raises before anything is touched
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written, records, errors, removed, warnings = [], [], [], [], []
     if "XBRL" in sections:
-        _add_financials(cik, ticker, company_name, out_dir, written)
+        try:
+            _add_financials(cik, ticker, company_name, out_dir, written)
+        except Exception as error:
+            print(f"Failed ({error})")
+            errors.append(f"financials: {error}")
+            path = out_dir / _financials_filename(ticker)
+            if path.exists():  # last run's file is still there, so still list it
+                written.append(_financials_record(path, cik, path.read_text(encoding="utf-8"), ""))
 
-    plan = plan_filings(cik, sections, start_year, end_year)
-    todo = [(kind, filing) for kind, filings in plan.items() for filing in filings]
-    if todo:
-        print()
-    _process_planned(plan, ticker, company_name, out_dir, todo, written, records, errors)
+    old_records = {rec["accession"]: rec for rec in profile.get("accessions", [])
+                   if isinstance(rec, dict)}
+    new, kept, dropped = diff_filings(plan, profile.get("accessions", []), out_dir)
+    first_time = [(kind, filing) for kind, filing in new if filing["accession"] not in old_records]
+    redo = [(kind, filing) for kind, filing in new if filing["accession"] in old_records]
+    print(f"\n  {len(new)} new filing(s) to process:" if new else "\n  No new filings.")
+
+    # New filings go first. One that fails is taken out of the working plan,
+    # so the filings it would have replaced keep their files until it arrives.
+    have = {kind: list(filings) for kind, filings in plan.items()}
+    failed_kinds, added = set(), []
+
+    def process(kind, filing):
+        added.extend(_process_planned(have, ticker, company_name, out_dir, [(kind, filing)],
+                                      written, records, errors, warnings))
+        return bool(records) and records[-1]["accession"] == filing["accession"]
+
+    def keep_as_is(record):
+        """Keeps a record and lists whichever of its files are still there."""
+        records.append(record)
+        written.extend(read_file_record(out_dir / name) for name in record["files"]
+                       if (out_dir / name).exists())
+
+    for kind, filing in first_time:
+        if not process(kind, filing):
+            failed_kinds.add(kind)
+            have[kind].remove(filing)
+
+    for kind, filing, record in kept:
+        # Made by older code, or its role grew (this 10-K is now the newest):
+        # rebuild it whole.
+        outdated = record.get("version", 0) < CORPUS_VERSION
+        if redo_all or outdated or needs_reprocessing(kind, filing, have, record):
+            redo.append((kind, filing))
+            continue
+        endings = superseded_suffixes(kind, filing, have)
+        stale = [name for name in record["files"] if endings and name.endswith(endings)]
+        removed.extend(remove_files(out_dir, stale))
+        record["files"] = [name for name in record["files"] if name not in stale]
+        record["role"] = filing_role(kind, filing, have)  # a shrunk role is the new baseline
+        keep_as_is(record)
+
+    if redo:
+        print(f"\n  {len(redo)} saved filing(s) to redo:")
+    for kind, filing in redo:
+        old = old_records[filing["accession"]]
+        if process(kind, filing):
+            in_use = {item["filename"] for item in written}
+            removed.extend(remove_files(out_dir, [n for n in old["files"] if n not in in_use]))
+        else:
+            keep_as_is(old)
+
+    for record in dropped:
+        if record["form"] in failed_kinds:
+            keep_as_is(record)  # its replacement did not download
+        else:
+            removed.extend(remove_files(out_dir, record["files"]))
+
     _finish(plan, written, out_dir, profile, records, company_folder)
+    return written, {"added": added, "removed": removed, "errors": errors, "warnings": warnings}
+
+
+def build_corpus(company_folder, profile):
+    """
+    Redoes the whole corpus per the profile, then deletes any other .md file
+    in the corpus folder. Updates profile["accessions"]. Returns the number
+    of files written including the index.
+    """
+    out_dir = company_folder / CORPUS_FOLDER_NAME
+    _banner("BUILDING CORPUS", profile, out_dir, *_year_range(profile))
+    written, summary = _update(company_folder, profile, redo_all=True)
+    if not summary["errors"]:  # after a failure, an unlisted file may be the only copy
+        _remove_leftovers(out_dir, {item["filename"] for item in written}
+                          | {f"{profile['ticker']}_00_INDEX.md"})
 
     total_chars = sum(item["chars"] for item in written)
     print("\n" + "=" * 60)
     print(f"  CORPUS BUILT: {len(written) + 1} file(s)")
     print(f"  Size: {total_chars:,} chars (roughly {total_chars // 4:,} tokens)")
     print(f"  Folder: {out_dir}")
+    for message in summary["errors"]:
+        print(f"  ERROR: {message}")
+    for message in summary["warnings"]:
+        print(f"  WARNING: {message}")
     print("=" * 60)
     return len(written) + 1
 
@@ -416,53 +563,17 @@ def refresh_corpus(company_folder, profile):
     """
     Incremental update: only new filings are downloaded, existing section
     files keep their names, filings that fell outside the caps lose their
-    files, and the financials and index are regenerated.
+    files, and the financials and index are regenerated. A corpus made by
+    older code is redone once in full (see CORPUS_VERSION).
 
     Updates profile["accessions"]. Returns a summary dict:
-      {"added": [filenames], "removed": [filenames], "errors": [messages]}
+      {"added": [filenames], "removed": [filenames], "errors": [messages],
+       "warnings": [messages]}
     """
-    ticker, company_name, cik = profile["ticker"], profile["company"], int(profile["cik"])
-    sections = set(profile["sections"])
-    start_year, end_year = _year_range(profile)
     out_dir = company_folder / CORPUS_FOLDER_NAME
-    out_dir.mkdir(parents=True, exist_ok=True)
-    _banner("REFRESHING CORPUS", profile, out_dir, start_year, end_year)
-
-    written, records, errors, removed = [], [], [], []
-    if "XBRL" in sections:
-        try:
-            _add_financials(cik, ticker, company_name, out_dir, written)
-        except Exception as error:
-            print(f"Failed ({error})")
-            errors.append(f"financials: {error}")
-
-    plan = plan_filings(cik, sections, start_year, end_year)
-    new, kept, dropped = diff_filings(plan, profile.get("accessions", []), out_dir)
-
-    for record in dropped:
-        removed.extend(remove_files(out_dir, record["files"]))
-
-    for kind, filing, record in kept:
-        if needs_reprocessing(kind, filing, plan, record):
-            # Role grew (e.g. this 10-K is now the newest): rebuild it whole.
-            removed.extend(remove_files(out_dir, record["files"]))
-            new.append((kind, filing))
-            continue
-        endings = superseded_suffixes(kind, filing, plan)
-        stale = [name for name in record["files"] if endings and name.endswith(endings)]
-        removed.extend(remove_files(out_dir, stale))
-        record["files"] = [name for name in record["files"] if name not in stale]
-        record["role"] = filing_role(kind, filing, plan)  # a shrunk role is the new baseline
-        written.extend(read_file_record(out_dir / name) for name in record["files"])
-        records.append(record)
-
-    if new:
-        print(f"\n  {len(new)} new filing(s) to process:")
-    else:
-        print("\n  No new filings.")
-    added = _process_planned(plan, ticker, company_name, out_dir, new, written, records, errors)
-    _finish(plan, written, out_dir, profile, records, company_folder)
-
-    print(f"\n  REFRESHED {ticker}: {len(added)} file(s) added, {len(removed)} removed, "
-          f"{len(errors)} error(s)")
-    return {"added": added, "removed": removed, "errors": errors}
+    _banner("REFRESHING CORPUS", profile, out_dir, *_year_range(profile))
+    _, summary = _update(company_folder, profile, redo_all=False)
+    print(f"\n  REFRESHED {profile['ticker']}: {len(summary['added'])} file(s) added, "
+          f"{len(summary['removed'])} removed, {len(summary['errors'])} error(s), "
+          f"{len(summary['warnings'])} warning(s)")
+    return summary
