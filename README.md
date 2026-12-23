@@ -42,6 +42,13 @@ python downloader.py list
 Set `TICKERS_ROOT` to point the output somewhere else (used by the tests and
 golden runs). No API keys are needed; everything comes from SEC EDGAR.
 
+The SEC asks automated tools for a contact name and email. Put yours in a file
+called `.env` next to `downloader.py`. Git ignores it, so it stays private:
+
+```
+SEC_USER_AGENT=Your Name your@email
+```
+
 `rebuild` redoes every filing, then clears anything left over in the corpus
 folder. Old files are only deleted once their replacements are written, so a
 rebuild that fails part way loses nothing. `refresh` is incremental:

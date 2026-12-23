@@ -8,6 +8,8 @@ Everything that used to be scattered across downloader.py and corpus.py
 import os
 from pathlib import Path
 
+from .identity import sec_user_agent
+
 # Canonical output location: OneDrive\Tickers.
 # Override with the TICKERS_ROOT environment variable to test against a
 # different folder without touching the real one.
@@ -16,10 +18,7 @@ TICKERS_DIR = Path(os.environ.get("TICKERS_ROOT", str(Path.home() / "OneDrive" /
 # Headers for anything fetched from SEC.gov / EDGAR.
 # The SEC REQUIRES a User-Agent identifying you (name + email) or it blocks
 # you with a 403.
-SEC_HEADERS = {
-    "User-Agent": "Ely Safier elymsafier@gmail.com",
-    "Accept-Encoding": "gzip, deflate",
-}
+SEC_HEADERS = {"User-Agent": sec_user_agent(), 'Accept-Encoding': 'gzip, deflate'}
 
 # Folder inside each ticker folder that holds the generated corpus. The name
 # predates the Quartr era; it is kept so existing connected projects keep

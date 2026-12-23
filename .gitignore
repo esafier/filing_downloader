@@ -1,4 +1,4 @@
-# Legacy API Ninjas key file (no longer read by the tool; kept private)
+# Private settings: the contact line sent to the SEC (see identity.py)
 .env
 
 # Python cache files

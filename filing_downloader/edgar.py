@@ -17,6 +17,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from .config import SEC_HEADERS
+from .identity import ENV_FILE, SETTING
 
 # Caches so the same big files are not re-downloaded within one run.
 # company_tickers.json is ~1MB; the submissions JSON is a few hundred KB.
@@ -38,6 +39,8 @@ class EdgarError(Exception):
 
 def _get(url, timeout=30):
     """One GET with the SEC headers, retried twice if EDGAR is briefly down."""
+    if not SEC_HEADERS.get("User-Agent"):
+        raise EdgarError(f"no contact line for the SEC. Add {SETTING}=Your Name your@email to {ENV_FILE}")
     for wait in (*RETRY_WAITS, None):
         try:
             response = requests.get(url, headers=SEC_HEADERS, timeout=timeout)
