@@ -90,6 +90,8 @@ OTHER_TOPIC = _any(
 # A recommendation, or a question about the vote, can sit above the details of
 # a pay proposal, so it does not end one.
 VOTE_ADVICE = _any(r"recommends?\s+(that\s+you\s+|you\s+)?(a\s+)?vote")
+# "Why Should Stockholders Vote to Approve the Restated Plan?" (BOX)
+PROPOSAL_QUESTION = _any(r"\bplan\b.*\?$", r"\bthis\s+proposal\b.*\?$", r"^why\s+should\b.*\bvote\b.*\?$")
 
 # Headings about the board or the meeting. Inside a pay section these are
 # subheadings ("Role of the Board"); anywhere else they end the section.
@@ -142,7 +144,7 @@ PAGE_NUMBER = re.compile(r"^([A-Z]-?)?\d+$|^[ivx]+$|^\d+\s.*proxy\s+statement|pr
 BARE_PROPOSAL = re.compile(r"^proposal\s+(no\.?\s*)?\w+$", re.I)
 
 # "Director, Chair of the Compensation Committee": a biography, not a section.
-JOB_TITLE = re.compile(r"\bchair(man|woman|person)?\b", re.I)
+JOB_TITLE = re.compile(r"\bchair(man|woman|person)?\b|\bdirector\s+since\b", re.I)
 
 # A bold line repeated this often is the running header on every page.
 RUNNING_HEADER_REPEATS = 4
@@ -162,20 +164,26 @@ def _next_topic(heading, current, brief):
             return main
         ends = re.search(r"committee\s+report|report\s+of|^proposal|recommends?", heading, re.I)
         return "other" if ends and OTHER_TOPIC.search(heading) else None
+    if current == "EquityPlans" and main == "DirectorComp" and re.search(r"\blimit", heading, re.I):
+        return None  # a plan's cap on director pay is a term of the plan (BOX)
     if main:
         return main
     minor = next((name for name, pattern in MINOR_TOPICS if pattern.search(heading)), None)
     if JOB_TITLE.search(heading):
         minor = None
     in_pay_section = current in ALL_PAY and not brief
-    if in_pay_section and (VOTE_ADVICE.search(heading) or (minor and heading.endswith("?"))):
+    if in_pay_section and (VOTE_ADVICE.search(heading) or PROPOSAL_QUESTION.search(heading)
+                           or (minor and heading.endswith("?"))):
         return None
     if OTHER_TOPIC.search(heading):
         # "Proposal 3: 2023 Incentive Plan" is about pay; "Proposal 1" is not.
         about_pay = minor and re.match(r"proposal", heading, re.I)
         return minor if about_pay else "other"
     if in_pay_section:
-        moves = current in ("DirectorComp", "EquityPlans") and "director" not in heading.lower()
+        # "Our Compensation Program Has Strong Say-on-Pay Support" argues for the
+        # plan; it does not open the executive pay section.
+        argues = current == "EquityPlans" and re.match(r"(our|we)\b", heading, re.I)
+        moves = current in ("DirectorComp", "EquityPlans") and "director" not in heading.lower() and not argues
         return "SummaryComp" if moves and EXEC_DETAILS.search(heading) else None
     in_holdings = current in ("Ownership", "RelatedParty") and not brief
     if minor:

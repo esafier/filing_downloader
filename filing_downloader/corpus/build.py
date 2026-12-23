@@ -37,7 +37,7 @@ RELEASE_KIND = "8-K"
 
 # Raise this when a fix changes what the corpus files contain. The next weekly
 # refresh then redoes every filing once, so fixes reach old files too.
-CORPUS_VERSION = 3
+CORPUS_VERSION = 4
 
 
 def select_filings(filings, limit):

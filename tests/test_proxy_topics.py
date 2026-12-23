@@ -220,3 +220,35 @@ def test_table_footnotes_stay_with_their_table():
                  "**Corporate Governance**", FILLER)
     kept = split_proxy(text)["SummaryComp"]
     assert "joined in March 2025" in kept and "Grant date fair value" in kept
+
+
+# --- A plan proposal argued under its own headings (BOX) ----------------------
+
+PLAN_PROPOSAL = "**PROPOSAL NO. 3 \u2014 APPROVAL OF THE 2015 EQUITY INCENTIVE PLAN**"
+
+
+@pytest.mark.parametrize("heading", [
+    "**Why Should Stockholders Vote to Approve the Restated Plan?**",
+    "**Why Should You Vote for This Proposal?**",
+    "**Our Compensation Program Has Received Strong Support of our Say-On-Pay Proposals**",
+    "Reasonable Annual Limits on Non-Employee Director Compensation. The Restated Plan caps awards.",
+])
+def test_plan_proposal_stays_whole(heading):
+    text = proxy(PLAN_PROPOSAL, FILLER, heading, "WANTED", FILLER)
+    assert "WANTED" in split_proxy(text)["EquityPlans"]
+
+
+def test_meeting_questions_still_end_a_plan_proposal():
+    text = proxy(PLAN_PROPOSAL, FILLER, "**How Do I Vote at the Annual Meeting?**", "UNWANTED", FILLER)
+    assert not any("UNWANTED" in body for body in split_proxy(text).values())
+
+
+def test_real_director_pay_section_after_a_plan_proposal():
+    text = proxy(PLAN_PROPOSAL, FILLER, "**Director Compensation**", "RETAINER", FILLER)
+    assert "RETAINER" in split_proxy(text)["DirectorComp"]
+
+
+def test_director_biography_naming_the_compensation_committee_is_left_out():
+    text = proxy(PLAN_PROPOSAL, FILLER, "**Proposal No. 1 Election of Directors**",
+                 "**Jane Doe Director Since: May 2018 Board Committees: Compensation**", "BIOGRAPHY", FILLER)
+    assert not any("BIOGRAPHY" in body for body in split_proxy(text).values())
