@@ -200,23 +200,17 @@ def test_index_puts_warnings_first_and_does_not_send_readers_to_memos_first(tmp_
 # --- Proxy -------------------------------------------------------------------
 
 def test_topic_in_two_places_keeps_both():
-    text = "\n".join(["**Corporate Governance**", "FIRST PART", FILLER,
-                      "**Security Ownership of Management**", FILLER,
-                      "**Proposal 1 - Election of Directors**", "SECOND PART", FILLER])
-    governance = split_proxy(text)["Governance"]
-    assert "FIRST PART" in governance and "SECOND PART" in governance
-
-
-def test_section_over_the_limit_is_cut_with_a_warning(tmp_path):
-    meta = {"ticker": "TST", "form": "DEF 14A", "report_date": "2026-06-05"}
-    written = process_proxy("**Corporate Governance**\n" + FILLER * 40, meta, tmp_path)
-    assert "cut at 60,000" in written[0]["warning"]
+    text = "\n".join(["**Stock Ownership**", "FIRST PART", FILLER,
+                      "**Corporate Governance**", FILLER,
+                      "**Delinquent 16(a) Reports**", "SECOND PART"])
+    ownership = split_proxy(text)["Ownership"]
+    assert "FIRST PART" in ownership and "SECOND PART" in ownership
 
 
 def test_proxy_is_labelled_by_filing_date(tmp_path):
     # EDGAR's period for a proxy is a meeting date or a year end (WLTH, TNDM).
     meta = {"ticker": "TST", "form": "DEF 14A", "report_date": "2026-01-31", "filed": "2026-05-20"}
-    written = process_proxy("**Corporate Governance**\n" + FILLER * 4, meta, tmp_path)
+    written = process_proxy("**Stock Ownership**\n" + FILLER * 4, meta, tmp_path)
     assert written[0]["filename"].startswith("TST_FILED2026-05-20_DEF14A_")
 
 

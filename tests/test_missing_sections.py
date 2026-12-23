@@ -206,13 +206,12 @@ def test_table_and_its_narrative_are_kept_together():
     assert "THE TABLE" in split_proxy(text)["SummaryComp"]
 
 
-def test_audit_report_and_appendix_do_not_replace_governance():
+def test_audit_report_and_appendix_are_left_out():
     # QMCO: the audit report plus appendices ran longer than the real section.
-    text = "\n".join(["**Corporate Governance**", "REAL GOVERNANCE", FILLER,
-                      "**Security Ownership of Certain Beneficial Owners**", FILLER,
+    text = "\n".join(["**Security Ownership of Certain Beneficial Owners**", "REAL OWNERSHIP", FILLER,
                       "**Report of the Audit Committee of the Board of Directors**", "APPENDIX", FILLER * 5])
     sections = split_proxy(text)
-    assert "REAL GOVERNANCE" in sections["Governance"]
+    assert "REAL OWNERSHIP" in sections["Ownership"]
     assert not any("APPENDIX" in body for body in sections.values())
 
 
@@ -227,8 +226,8 @@ def test_proxy_that_lists_a_pay_discussion_we_cannot_find_is_kept_whole(tmp_path
 
 def test_proxy_that_says_it_has_no_pay_discussion_is_split_normally(tmp_path):
     # VIP: smaller companies may leave it out, and say so in a sentence.
-    text = "\n".join(["**Corporate Governance**", FILLER,
+    text = "\n".join(["**Stock Ownership**", FILLER,
                       "we have not included a compensation discussion and analysis of our programs.",
                       "**Summary Compensation Table**", FILLER])
     written = process_proxy(text, meta("DEF 14A"), tmp_path)
-    assert names(written) == {"DEF14A_Governance.md", "DEF14A_SummaryComp.md"}
+    assert names(written) == {"DEF14A_Ownership.md", "DEF14A_SummaryComp.md"}

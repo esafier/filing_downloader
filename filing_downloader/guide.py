@@ -206,7 +206,8 @@ errors cluster because nobody has checked them before.
 | Accounting, risks, contingencies | `Notes` files (newest reports, verbatim) | Full filings, older periods | - |
 | Calls, slides, investor days | not local | Transcripts, decks, conferences | - |
 | What the street thinks | `Equity Research\\` if present | - | Dated estimate pages |
-| Comp, ownership, governance | `DEF14A_*` | - | Ownership filings on EDGAR |
+| Pay, ownership, related party deals | `DEF14A_*` | - | Ownership filings on EDGAR |
+| Board, committees, director bios, auditor fees | not local, unless the proxy file is `_Full` | Full proxy | Proxy on EDGAR |
 | Deals, exec changes, insiders | not local | Other 8-Ks | News, EDGAR |
 | Industry, customers, competitors | not local | Their filings and calls | Trade press, data, journalism |
 

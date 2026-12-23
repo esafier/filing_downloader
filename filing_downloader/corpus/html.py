@@ -337,14 +337,39 @@ def _bracket_footnote_marks(soup):
             tag.string = f" ({mark.strip('() ')})"
 
 
-def html_to_markdown(html_content):
-    """Converts raw SEC filing HTML into Markdown text."""
+CHART_NOTE = "_[Chart or picture here in the source filing; its contents are not in this text]_"
+MIN_CHART_WIDTH, MIN_CHART_HEIGHT = 250, 150  # pixels; smaller ones are logos, icons and portraits
+
+
+def _image_size(image, side):
+    """A picture's drawn width or height in pixels, None if the page does not say."""
+    match = re.search(rf"(?<![-\w]){side}\s*:\s*([\d.]+)\s*(px|pt|in)", image.get("style") or "", re.I)
+    if match:
+        return float(match.group(1)) * {"px": 1, "pt": 4 / 3, "in": 96}[match.group(2).lower()]
+    plain = re.match(r"\d+", str(image.get(side) or ""))
+    return float(plain.group(0)) if plain else None
+
+
+def _note_charts(soup):
+    """Leaves a line where a chart was, so data shown only as a picture is not silently missing."""
+    for image in soup.find_all("img"):
+        width, height = _image_size(image, "width"), _image_size(image, "height")
+        if (width or 0) >= MIN_CHART_WIDTH and (height or 0) >= MIN_CHART_HEIGHT:
+            note = soup.new_tag("div")
+            note.string = CHART_NOTE
+            image.replace_with(note)
+
+
+def html_to_markdown(html_content, note_charts=False):
+    """Converts raw SEC filing HTML into Markdown text. note_charts marks where large pictures were."""
     soup = BeautifulSoup(html_content, "html.parser")
 
     for tag in soup.find_all(["style", "script", "xbrl", "ix:header", "noscript"]):
         tag.decompose()
 
     _bracket_footnote_marks(soup)
+    if note_charts:
+        _note_charts(soup)
 
     # Swap each table for a marker, so its text is not emitted a second time.
     tables = {}

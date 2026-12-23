@@ -37,7 +37,7 @@ RELEASE_KIND = "8-K"
 
 # Raise this when a fix changes what the corpus files contain. The next weekly
 # refresh then redoes every filing once, so fixes reach old files too.
-CORPUS_VERSION = 2
+CORPUS_VERSION = 3
 
 
 def select_filings(filings, limit):
@@ -58,8 +58,9 @@ def select_filings(filings, limit):
 
 def process_filing(html, meta, out_dir, skip_items=(), include_notes=True):
     """Routes one filing's HTML to the right splitter by form."""
-    text = html_to_markdown(html)
     form = meta["form"]
+    # Proxies show pay mix and performance as pictures; say where one is missing.
+    text = html_to_markdown(html, note_charts=form == "DEF 14A")
     if form == "DEF 14A":
         return process_proxy(text, meta, out_dir)
     if form == "10-Q":
