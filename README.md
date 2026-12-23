@@ -156,6 +156,8 @@ Caps are by count (`config.CORPUS_LIMITS`): 2 annual reports, 4 quarterlies,
 Markdown file with YAML front matter (ticker, form, period end, filed,
 accession, source URL). Risk factors are condensed to headings plus first
 sentence; MD&A is verbatim; notes are kept in full for the newest reports.
+From the proxy, the pay and ownership sections are kept uncut; board, meeting
+and auditor sections are left out.
 
 In file names, `FYE` and `QE` are the period end of a 10-K or 10-Q, `REL` is
 the date a release was filed, and `FILED` is the date a proxy was filed. The time
