@@ -25,6 +25,10 @@ SEC_HEADERS = {"User-Agent": sec_user_agent(), 'Accept-Encoding': 'gzip, deflate
 # working.
 CORPUS_FOLDER_NAME = "Claude Project Knowledge"
 
+# Compressed copies of the SEC originals, on this PC only (git ignores them).
+# "python downloader.py check" reruns them after a code change.
+ORIGINALS_DIR = Path(__file__).resolve().parent.parent / "originals"
+
 # Per-ticker profile file. Records tier, chosen sections and years so a
 # rebuild (and, later, a scheduled refresh) knows what to do without asking.
 PROFILE_FILENAME = "_ticker.json"

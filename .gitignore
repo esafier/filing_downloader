@@ -13,6 +13,9 @@ __pycache__/
 !.claude/skills/
 !.claude/commands/
 
+# SEC originals kept for "downloader.py check" (data, not code)
+/originals/
+
 # Task tracking (internal)
 tasks/
 

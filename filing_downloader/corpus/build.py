@@ -21,12 +21,14 @@ import time
 from datetime import date
 
 from ..config import CORPUS_FOLDER_NAME, CORPUS_LIMITS
-from .. import edgar
+from .. import edgar, originals
 from ..profile import accession_record
+from . import verify
+from .common import add_warning, period_label, write_whole_filing
 from .html import html_to_markdown
-from .split_10k import process_10k
+from .split_10k import process_10k, _base_fields
 from .split_10q import process_10q
-from .split_proxy import process_proxy
+from .split_proxy import process_proxy, write_unsorted
 from .release import process_earnings_release
 from .financials import build_financials_timeseries
 from .index import write_index
@@ -37,7 +39,7 @@ RELEASE_KIND = "8-K"
 
 # Raise this when a fix changes what the corpus files contain. The next weekly
 # refresh then redoes every filing once, so fixes reach old files too.
-CORPUS_VERSION = 4
+CORPUS_VERSION = 5
 
 
 def select_filings(filings, limit):
@@ -57,15 +59,48 @@ def select_filings(filings, limit):
 
 
 def process_filing(html, meta, out_dir, skip_items=(), include_notes=True):
-    """Routes one filing's HTML to the right splitter by form."""
+    """Routes one filing's HTML to the right splitter by form, then checks what it saved."""
     form = meta["form"]
     # Proxies show pay mix and performance as pictures; say where one is missing.
     text = html_to_markdown(html, note_charts=form == "DEF 14A")
     if form == "DEF 14A":
-        return process_proxy(text, meta, out_dir)
-    if form == "10-Q":
-        return process_10q(text, meta, out_dir, include_notes)
-    return process_10k(text, meta, out_dir, skip_items, include_notes)
+        written = process_proxy(text, meta, out_dir)
+    elif form == "10-Q":
+        written = process_10q(text, meta, out_dir, include_notes)
+    else:
+        written = process_10k(text, meta, out_dir, skip_items, include_notes)
+
+    check = _run_check(lambda: verify.check_filing(
+        html, text, verify.read_bodies(out_dir, [item["filename"] for item in written]), form,
+        business="1" not in skip_items, notes=include_notes, period_end=meta.get("report_date", "")))
+    if check.keep_whole:
+        # Too long beats incomplete. Written first, so a failure here loses nothing.
+        split_files, written = written, []
+        filename = f"{meta['ticker']}_{period_label(meta.get('report_date'), form)}_{form}_Full.md"
+        write_whole_filing(out_dir, filename, _base_fields(meta), form, [], text, written,
+                           reason="; ".join(check.problems).replace('"', "'"))
+        remove_files(out_dir, [item["filename"] for item in split_files])
+        check.problems = []  # said in the whole filing's own warning
+    if check.unsorted:
+        write_unsorted(check.unsorted, meta, out_dir, written)
+    return _record_check(check, out_dir, written)
+
+
+def _run_check(run):
+    """Runs a check. One that crashes is reported; it never costs the user the filing."""
+    try:
+        return run()
+    except Exception as error:
+        return verify.Check(problems=[f"the extraction check could not run ({type(error).__name__}: {error})"])
+
+
+def _record_check(check, out_dir, written):
+    """Notes a check's result on the first file of its filing (see _check_result)."""
+    if written:
+        if check.problems:
+            add_warning(out_dir, written[0], "; ".join(check.problems))
+        written[0]["check"] = {"partly": check.partly, "figures": check.figures}
+    return written
 
 
 # ------------------------------------------------------------------
@@ -201,7 +236,8 @@ def process_one(kind, filing, ticker, company_name, out_dir, plan):
         html = edgar.fetch_document(url, timeout=60)
         meta = {"ticker": ticker, "company": company_name, "filed": filing["filing_date"],
                 "accession": filing["accession"], "url": url, "exhibit": exhibit}
-        return process_earnings_release(html, meta, out_dir)
+        originals.save(kind, meta, html, filing_role(kind, filing, plan))
+        return process_release(html, meta, out_dir)
 
     skip_items, include_notes = filing_flags(kind, filing, plan)
     html = edgar.fetch_document(filing["filing_url"])
@@ -212,7 +248,39 @@ def process_one(kind, filing, ticker, company_name, out_dir, plan):
         "accession": filing.get("accession", ""),
         "url": filing["filing_url"],
     }
+    originals.save(kind, meta, html, filing_role(kind, filing, plan))
     return process_filing(html, meta, out_dir, skip_items, include_notes)
+
+
+def process_release(html, meta, out_dir):
+    """Saves one earnings release and checks it."""
+    written = process_earnings_release(html, meta, out_dir)
+    if written:
+        name = written[0]["filename"]
+        check = _run_check(lambda: verify.check_release(html, verify.read_bodies(out_dir, [name])[name]))
+        _record_check(check, out_dir, written)
+    return written
+
+
+def recheck_original(original, out_dir):
+    """
+    Runs a stored original (see originals.py) through today's code into
+    out_dir. Returns (problems, why it was only partly checked or "").
+    """
+    kind, meta, role = original["kind"], original["meta"], original["role"]
+    if kind == RELEASE_KIND:
+        written = process_release(original["html"], meta, out_dir)
+    else:
+        skip_items = ("1",) if kind == "10-K" and not role["business"] else ()
+        written = process_filing(original["html"], meta, out_dir, skip_items, role["notes"])
+    result = _check_result(written)
+    return result["problems"], result["partly"]
+
+
+def _check_result(files):
+    """What the accession record keeps of a filing's check, from its written files."""
+    found = next((item["check"] for item in files if "check" in item), {"partly": "", "figures": {}})
+    return {"problems": [item["warning"] for item in files if item.get("warning")], **found}
 
 
 def _describe(kind, filing):
@@ -243,7 +311,7 @@ def _process_planned(plan, ticker, company_name, out_dir, todo, written, records
         names = [item["filename"] for item in files]
         added.extend(names)
         records.append(accession_record(kind, filing, names, role=filing_role(kind, filing, plan),
-                                        version=CORPUS_VERSION))
+                                        version=CORPUS_VERSION, check=_check_result(files)))
         if files:
             print(f"Done ({len(files)} file(s))")
         elif kind != RELEASE_KIND:
@@ -389,12 +457,65 @@ def _banner(title, profile, out_dir, start_year, end_year):
     print(f"  Sections: {', '.join(profile['sections'])}; searching {start_year}-{end_year}")
 
 
+SERIES_CHECK = re.compile(r"> \*\*CHECK:\*\* [^\n]*\n\n")
+
+
+def _check_series_file(ticker, out_dir, written, records):
+    """
+    Compares the time series with the newest filings and writes any problem
+    into the file itself, above the tables. Returns the problems.
+    """
+    item = next((i for i in written if i["filename"] == _financials_filename(ticker)), None)
+    if item is None:
+        return []
+    path = out_dir / item["filename"]
+    text = SERIES_CHECK.sub("", path.read_text(encoding="utf-8"))  # it may be last run's file
+    newest = []
+    for form in ("10-K", "10-Q"):
+        latest = max((r for r in records if r["form"] == form), key=lambda r: r["report_date"], default=None)
+        figures = (latest or {}).get("check", {}).get("figures")
+        if figures:
+            newest.append({"form": form, "report_date": latest["report_date"], "figures": figures})
+    try:
+        problems = verify.check_series(text, newest)
+    except Exception as error:
+        problems = [f"the extraction check could not run ({type(error).__name__}: {error})"]
+    notes = "".join(f"> **CHECK:** {problem}\n\n" for problem in problems)
+    before, heading, tables = text.partition("\n## ")
+    text = before + "\n" + notes + heading.lstrip("\n") + tables if heading else text + "\n\n" + notes
+    path.write_text(text, encoding="utf-8")
+    item["chars"] = len(text)
+    item["warning"] = "; ".join(filter(None, [item.get("warning"), *problems]))
+    return ([item["warning"]] if item["warning"] else [])
+
+
+def _summarise_checks(profile, records, series_problems, warnings):
+    """
+    The folder's check result, kept in the profile for the refresh line, the
+    index and the next run. "new" holds what the last run did not know yet.
+    """
+    problems = [f"{_describe(record['form'], {'filing_date': record['filed'], **record})}: {problem}"
+                for record in records for problem in record.get("check", {}).get("problems", [])]
+    problems += [f"financial time series: {problem}" for problem in series_problems] + warnings
+    partly = [f"{_describe(record['form'], {'filing_date': record['filed'], **record})}: {record['check']['partly']}"
+              for record in records if record.get("check", {}).get("partly")]
+    known = profile.get("checks", {}).get("problems", [])
+    with_files = [record for record in records if record["files"]]
+    return {"filings": sum("check" in record for record in with_files),
+            "unchecked": sum("check" not in record for record in with_files),
+            "partly": partly, "problems": problems,
+            "new": [problem for problem in problems if problem not in known]}
+
+
 def _finish(plan, written, out_dir, profile, records, company_folder):
+    series_problems = _check_series_file(profile["ticker"], out_dir, written, records)
+    warnings = folder_warnings(company_folder, profile, plan, records)
+    profile["checks"] = _summarise_checks(profile, records, series_problems, warnings)
     write_index(out_dir, profile["ticker"], profile["company"], written,
                 _limits_used(plan, records), tier=profile["tier"],
-                company_folder=company_folder,
-                warnings=folder_warnings(company_folder, profile, plan, records))
+                company_folder=company_folder, warnings=warnings, checks=profile["checks"])
     profile["accessions"] = sorted(records, key=lambda r: r.get("filed", ""), reverse=True)
+    originals.keep_only(profile["ticker"], [record["accession"] for record in records])
 
 
 # ------------------------------------------------------------------
@@ -554,8 +675,7 @@ def build_corpus(company_folder, profile):
     print(f"  Folder: {out_dir}")
     for message in summary["errors"]:
         print(f"  ERROR: {message}")
-    for message in summary["warnings"]:
-        print(f"  WARNING: {message}")
+    print(f"  {verify.result_line(profile['checks'])}")
     print("=" * 60)
     return len(written) + 1
 

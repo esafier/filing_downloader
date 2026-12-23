@@ -58,15 +58,28 @@ def write_section(out_dir, filename, meta_fields, body, written):
     })
 
 
-def write_whole_filing(out_dir, filename, base_fields, form, missing, text, written):
+def add_warning(out_dir, item, message):
+    """
+    Adds a warning to a file that is already written, in its front matter and
+    in its record, so it survives later refreshes like any other warning.
+    """
+    item["warning"] = "; ".join(filter(None, [item.get("warning"), message])).replace('"', "'")
+    path = out_dir / item["filename"]
+    head, body = path.read_text(encoding="utf-8").split("\n---", 1)
+    lines = [line for line in head.splitlines() if not line.startswith("warning:")]
+    path.write_text("\n".join([*lines, f'warning: "{item["warning"]}"']) + "\n---" + body, encoding="utf-8")
+
+
+def write_whole_filing(out_dir, filename, base_fields, form, missing, text, written, reason=""):
     """
     Keeps a filing uncut because a section it must have was not found (or,
-    with missing empty, because no sections were found at all). The warning
-    goes in the front matter, so the index still shows it after later
-    refreshes, and in the record, so the run reports it.
+    with missing empty, because no sections were found at all), or for
+    another reason in words. The warning goes in the front matter, so the
+    index still shows it after later refreshes, and in the record, so the run
+    reports it.
     """
     what = " and ".join(missing) if missing else "Section headings"
-    warning = f"{what} not found in this {form}; whole filing kept instead"
+    warning = f"{reason or f'{what} not found in this {form}'}; whole filing kept instead"
     write_section(out_dir, filename,
                   dict(base_fields, section=f"{form} (unsplit)", warning=warning),
                   f"_{warning}._\n\n" + text, written)

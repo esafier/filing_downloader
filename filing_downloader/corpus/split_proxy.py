@@ -328,14 +328,27 @@ def missing_tables(sections):
     return [name for name, (_, pattern) in KEY_TABLES.items() if not any(_is_key_row(line, pattern) for line in lines)]
 
 
+def _label_and_fields(meta):
+    # EDGAR's "period" for a proxy is the meeting date for most companies and
+    # the year end for others, so only the filing date is safe to print.
+    return (f"FILED{meta.get('filed') or 'Unknown'}",
+            dict(_base_fields(meta), period_end=f"filed {meta.get('filed', '')}"))
+
+
+def write_unsorted(passages, meta, out_dir, written):
+    """Saves pay and ownership text that no section claimed (found by verify.py)."""
+    label, base_fields = _label_and_fields(meta)
+    write_section(out_dir, f"{meta['ticker']}_{label}_DEF14A_Unsorted.md",
+                  dict(base_fields, section="Pay and ownership text outside the other sections"),
+                  "_Passages about pay or ownership that fit none of the other proxy files._\n\n"
+                  + "\n\n* * *\n\n".join(passages), written)
+
+
 def process_proxy(text, meta, out_dir):
     """Writes one file per proxy section (or the whole proxy if split fails)."""
     written = []
     ticker = meta["ticker"]
-    # EDGAR's "period" for a proxy is the meeting date for most companies and
-    # the year end for others, so only the filing date is safe to print.
-    label = f"FILED{meta.get('filed') or 'Unknown'}"
-    base_fields = dict(_base_fields(meta), period_end=f"filed {meta.get('filed', '')}")
+    label, base_fields = _label_and_fields(meta)
 
     sections = split_proxy(text)
     no_discussion = len(sections.get("CDA", "")) < MIN_CDA_CHARS and CDA_LISTED.search(text)
