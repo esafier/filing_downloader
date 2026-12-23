@@ -3,8 +3,8 @@ Proxy (DEF 14A) splitting: everything on pay and ownership, and nothing else.
 
 Proxies have no standard item numbers, so sections are found by their bold
 headings. A topic is kept in full, never cut to a length. Meeting logistics,
-director biographies, board and committee descriptions, the auditor vote and
-the legal text of appended plans are dropped.
+director biographies, most board and committee descriptions and the auditor
+vote are dropped.
 
 Headings vary, so the tables that matter most are also recognised by their
 column titles. One under a heading we do not know is still kept, and when no
@@ -26,6 +26,7 @@ SECTION_TITLES = {
     "EquityPlans": "Equity plans: proposals, dilution, shares available",
     "Ownership": "Share ownership: holders, insiders, guidelines",
     "RelatedParty": "Related party transactions",
+    "PlanText": "Full legal text of appended pay plans",
 }
 EXEC_PAY = ("CDA", "SummaryComp", "PayVersusPerformance")
 ALL_PAY = EXEC_PAY + ("DirectorComp", "EquityPlans")
@@ -108,6 +109,13 @@ ENDS_HOLDINGS = _any(r"\bcommittees?\b", r"governance", r"nominati", r"\bnominee
 # must be the title: "Appendix A contains a reconciliation" is a sentence.
 APPENDIX = re.compile(r"^(?i:appendix|annex|exhibit)\s+[A-Z0-9](-\d+)?\s*($|[-\u2013\u2014:|.(]|[A-Z0-9])")
 
+# A plan printed without an appendix title above it (TNDM): its name, then
+# when it was adopted or its first article.
+PLAN_NAME = _any(r"(incentive|equity|stock|option|share|purchase|omnibus|award|performance|bonus|compensation)\s+"
+                 r"(\w+\s+){0,3}plan\b")
+PLAN_OPENING = re.compile(r"adopted\s+by\s+the\s+board|^\W*((article|section)\s+)?(1|I)\b\W.{0,40}\b(purpose|establishment)",
+                          re.I | re.M)
+
 # Column titles only the key tables have: {name: (section, pattern)}.
 KEY_TABLES = {
     "summary compensation table": ("SummaryComp", re.compile(
@@ -187,6 +195,8 @@ def _plain_heading(line):
     if line.startswith("|") and line.count("|") == 2:
         line = line.strip("| ")
     run_in = RUN_IN_HEADING.match(line)
+    if run_in and re.search(r"\b(Mr|Ms|Mrs|Dr|Messrs|No|Inc|Corp|Co|St|Jr|Sr)$", run_in.group(1)):
+        run_in = None  # "The Board appointed Ms. Miller" is a sentence
     title = run_in.group(1) if run_in else line
     starts_well = re.match(r"((fiscal\s+)?(19|20)\d\d\s+)?[A-Z]", title)  # "2025 Summary Compensation Table"
     if not 8 <= len(title) <= 150 or not starts_well or title[-1] in ".,;:|":
@@ -245,6 +255,29 @@ def _key_table_in(body):
     return None
 
 
+def _opens_a_plan(blocks, index):
+    """True where the full text of a plan starts without an appendix title."""
+    opening = "\n".join(body for _, body, _ in blocks[index:index + 5])[:1500]
+    return bool(PLAN_NAME.search(blocks[index][0]) and PLAN_OPENING.search(opening))
+
+
+def _appended_plans(blocks):
+    """The appendices that are pay plans. Charter amendments and the like are left out."""
+    appendices = [[]]
+    label = None
+    for heading, body, _ in blocks:
+        match = APPENDIX.match(heading)
+        new_label = match.group(0).split()[1].strip("-:|.(").upper() if match else label
+        # The first title seen after a plan's opening names that same plan: it
+        # is the footer of its first page.
+        if label and new_label != label:
+            appendices.append([])
+        label = new_label
+        appendices[-1].append(body)
+    texts = ["".join(bodies) for bodies in appendices]
+    return "".join(text for text in texts if PLAN_NAME.search(text[:3000]))
+
+
 def split_proxy(text):
     """
     Splits a DEF 14A into {name: body} for pay and ownership. A topic that
@@ -259,7 +292,10 @@ def split_proxy(text):
     offset = 0
     for index, (heading, body, is_page_header) in enumerate(blocks):
         past_the_tables = offset > len(text) / 2 if last_table is None else index > last_table
-        if past_the_tables and APPENDIX.match(heading):
+        if past_the_tables and (APPENDIX.match(heading) or _opens_a_plan(blocks, index)):
+            plans = _appended_plans(blocks[index:])
+            if plans:
+                sections["PlanText"] = [plans]
             break
         offset += len(body)
         # A page header must not restart a topic in the middle of another. When

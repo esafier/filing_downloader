@@ -58,8 +58,9 @@ def select_filings(filings, limit):
 
 def process_filing(html, meta, out_dir, skip_items=(), include_notes=True):
     """Routes one filing's HTML to the right splitter by form."""
-    text = html_to_markdown(html)
     form = meta["form"]
+    # Proxies show pay mix and performance as pictures; say where one is missing.
+    text = html_to_markdown(html, note_charts=form == "DEF 14A")
     if form == "DEF 14A":
         return process_proxy(text, meta, out_dir)
     if form == "10-Q":
