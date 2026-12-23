@@ -91,7 +91,11 @@ def _run_check(run):
     try:
         return run()
     except Exception as error:
-        return verify.Check(problems=[f"the extraction check could not run ({type(error).__name__}: {error})"])
+        return verify.Check(problems=[_could_not_run(error)])
+
+
+def _could_not_run(error):
+    return f"the extraction check could not run ({type(error).__name__}: {verify.plain(str(error))})"
 
 
 def _record_check(check, out_dir, written):
@@ -479,7 +483,7 @@ def _check_series_file(ticker, out_dir, written, records):
     try:
         problems = verify.check_series(text, newest)
     except Exception as error:
-        problems = [f"the extraction check could not run ({type(error).__name__}: {error})"]
+        problems = [_could_not_run(error)]
     notes = "".join(f"> **CHECK:** {problem}\n\n" for problem in problems)
     before, heading, tables = text.partition("\n## ")
     text = before + "\n" + notes + heading.lstrip("\n") + tables if heading else text + "\n\n" + notes
@@ -634,6 +638,9 @@ def _update(company_folder, profile, redo_all):
         record["files"] = [name for name in record["files"] if name not in stale]
         record["role"] = filing_role(kind, filing, have)  # a shrunk role is the new baseline
         keep_as_is(record)
+        if stale and "check" in record:  # a warning goes when the file that carried it goes
+            left = [read_file_record(out_dir / name)["warning"] for name in record["files"]]
+            record["check"]["problems"] = [warning for warning in left if warning]
 
     if redo:
         print(f"\n  {len(redo)} saved filing(s) to redo:")

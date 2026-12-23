@@ -78,6 +78,7 @@ class _Reader(HTMLParser):
         self.units = []
         self.text, self.facts, self.notes = [], [], set()
         self.row_depth = self.skip_depth = 0
+        self.table_depths = [0]  # row_depth outside each open table
         self.open_facts = []   # [(attributes, [text])]
         self.open_notes = []   # name of each open text block, "" for the ones we ignore
         self.continued = {}    # a long note is cut in pieces: {id of the next piece: note name}
@@ -97,11 +98,13 @@ class _Reader(HTMLParser):
         attrs = dict(attrs)
         if tag == "tr":
             self.flush()
-            self.row_depth += 1
+            self.row_depth = self.table_depths[-1] + 1  # also ends a row that was never closed
         elif tag in ("td", "th") or (tag in BLOCK_TAGS and self.row_depth):
             self.text.append(" ")
         elif tag in BLOCK_TAGS:
             self.flush()
+        if tag == "table":
+            self.table_depths.append(self.row_depth)
         elif tag == "ix:nonfraction":
             self.open_facts.append((attrs, []))
         elif tag in ("ix:nonnumeric", "ix:continuation"):
@@ -128,7 +131,10 @@ class _Reader(HTMLParser):
             return
         if tag == "tr":
             self.flush()
-            self.row_depth = max(0, self.row_depth - 1)
+            self.row_depth = self.table_depths[-1]
+        elif tag == "table" and len(self.table_depths) > 1:
+            self.flush()
+            self.row_depth = self.table_depths.pop()
         elif tag in BLOCK_TAGS and not self.row_depth:
             self.flush()
         elif tag == "ix:nonfraction" and self.open_facts:
@@ -158,7 +164,7 @@ def read_units(html):
 
 
 # Page headers and footers, which the converter removes on purpose.
-FURNITURE = re.compile(r"\W*(\d+\s*)?(table of contents|index)\b.{0,60}|.{0,60}\btable of contents(\s*\d+)?\W*",
+FURNITURE = re.compile(r"\W*(\d+\s*)?(table of contents\b.{0,60}|index(\s+to\b.{0,60})?(\s*\d+)?\W*)|.{0,60}\btable of contents(\s*\d+)?\W*",
                        re.I)
 
 
@@ -175,7 +181,17 @@ def lost_in_conversion(units, converted):
             f"the first is '{_short(lost[0].text)}'"]
 
 
+PLAIN_MARKS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": "'", "\u201d": "'",
+                             "\u2013": "-", "\u2014": "-", "\xa0": " "})
+
+
+def plain(text):
+    """ASCII only: these sentences are printed to a cp1252 log, where other characters crash the run."""
+    return text.translate(PLAIN_MARKS).encode("ascii", "ignore").decode().strip()
+
+
 def _short(text, limit=70):
+    text = plain(text)
     return text if len(text) <= limit else text[:limit].rstrip() + "..."
 
 

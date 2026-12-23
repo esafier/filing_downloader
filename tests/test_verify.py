@@ -339,3 +339,26 @@ def test_several_wrong_share_counts_make_one_sentence():
     problems = verify.check_series(text, [])
     assert len(problems) == 1
     assert "2025-03-31, 2025-09-30" in problems[0] and "2025-06-30" not in problems[0]
+
+
+def test_problem_sentences_are_plain_ascii(good):
+    """The weekly job prints them to a cp1252 log, where a checkbox character would crash the run."""
+    html, text, files = good
+    html = html.replace("</body>", "<p>\u2610 Management\u2019s lost paragraph \u200b about nothing much</p></body>")
+    problem = check(html, text, files).problems[0]
+    assert problem.isascii() and "Management's lost paragraph" in problem
+
+
+def test_a_lost_row_starting_with_index_is_reported(good):
+    html, text, files = good
+    html = html.replace("</body>", "<table><tr><td>Index fund investments</td><td>5,200</td></tr></table></body>")
+    assert "Index fund investments" in check(html, text, files).problems[0]
+
+
+def test_table_rows_without_closing_tags_do_not_swallow_the_text_after_them():
+    """Legal HTML that some hand-made releases use."""
+    html = ("<body><table><tr><td>Net revenue for the quarter<tr><td>Net income for the quarter<td>5,000</table>"
+            "<p>The outlook for next year is unchanged.</p></body>")
+    assert [unit.text for unit in verify.read_units(html)] == [
+        "Net revenue for the quarter", "Net income for the quarter 5,000", "The outlook for next year is unchanged."]
+    assert verify.check_release(html, html_to_markdown(html)).problems == []

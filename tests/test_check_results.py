@@ -165,3 +165,16 @@ def test_a_year_alone_on_its_line_is_not_a_page_number():
     text = html_to_markdown("<body><div>For the period ended</div><div>September 30,</div><div>2026</div>"
                             "<div>14</div></body>")
     assert "2026" in text and "14" not in text
+
+
+def test_problem_leaves_with_the_file_that_carried_it(ticker, monkeypatch):
+    """A newer 10-K removes the old one's Notes file; the index must not count a warning nobody can find."""
+    monkeypatch.setattr(verify, "check_filing", lambda *a, **k: verify.Check(problems=["a lost row"]))
+    ticker["refresh"]()
+    monkeypatch.setattr(verify, "check_filing", lambda *a, **k: verify.Check())
+    newer = dict(TENK, accession="K2", report_date="2026-12-31", filing_date="2027-02-15")
+    ticker["plan"] = [newer, TENK]
+    ticker["refresh"]()
+    problems = load_profile(ticker["folder"])["checks"]["problems"]
+    listed = ticker["index"]().count("a lost row")
+    assert listed == sum("a lost row" in problem for problem in problems)
