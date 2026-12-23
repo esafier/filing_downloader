@@ -14,7 +14,7 @@ REM
 REM Register it (see README.md, "Weekly refresh"):
 REM   schtasks /Create /TN "Filing Downloader Weekly Refresh" ^
 REM     /TR "\"C:\Users\ely\Code\Filing_downloader\Run_Weekly_Refresh.bat\"" ^
-REM     /SC WEEKLY /D SAT /ST 07:00
+REM     /SC WEEKLY /D SAT /ST 06:00
 REM ============================================================
 
 title Filing Downloader - weekly refresh
