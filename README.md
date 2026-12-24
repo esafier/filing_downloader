@@ -69,6 +69,41 @@ Problems are listed under `## Warnings` near the top of each index: a folder
 whose name does not match the SEC company, an out-of-date time series, an
 earnings 8-K with no release found, a section cut at its size limit.
 
+## Extraction check
+
+Every filing is compared with its SEC original right after it is saved. The
+result is one line per ticker in the refresh summary and `_refresh_log.txt`:
+
+| Line | Meaning |
+| --- | --- |
+| `CHECKS OK (11 filings)` | everything we meant to keep is there |
+| `CHECK: <filing>: <what is wrong>` | a new problem, spelled out once |
+| `CHECKS: nothing new (11 filings, 2 known problems in the index)` | only problems you have already seen |
+
+The index shows the same result near the top and lists every open problem
+under `## Warnings`. "Only partly checked" means the filing has no SEC tags, or
+an unusual heading hid part of it from the check.
+
+What is compared:
+
+- **All filings:** every table row and paragraph of the original reached the text.
+- **10-K and 10-Q:** companies must tag nearly every figure and note for the
+  SEC, so each filing carries its own answer key. Tagged figures and notes must
+  be saved, in the right file, with no hole in MD&A, the statements or
+  Business. A filing that fails is kept whole (`_Full`) so nothing is lost.
+- **Proxy:** dropped text that reads like pay or ownership is saved in an
+  extra `_DEF14A_Unsorted.md` file.
+- **Time series:** the newest period is compared with the newest 10-K and
+  10-Q, and share counts with net income / EPS. A figure that does not fit is
+  marked `CHECK` in the file; it is not corrected.
+
+It cannot see figures that are only in charts, prove the company's own numbers
+right, or check a proxy or release as closely as a 10-K, since those have few tags.
+
+Compressed originals are kept in `originals/` on this PC only. After a code
+change, `python downloader.py check` reruns them all offline in a temporary
+folder. Add a ticker to check just one.
+
 ## Weekly refresh (Task Scheduler)
 
 `Run_Weekly_Refresh.bat` runs `refresh --all` unattended (no pause) and
@@ -189,7 +224,7 @@ python -m pytest -q
 
 Package layout: `filing_downloader/` with `edgar.py` (SEC client),
 `profile.py`, `scaffold.py`, `cli.py`, and `corpus/` (HTML conversion,
-splitters, financials, index, build driver). `downloader.py` is a thin shim.
+splitters, financials, index, extraction check in `verify.py`, build driver). `downloader.py` is a thin shim.
 
 Roadmap: Phase 3 foreign filers (20-F, 40-F, 6-K); Phase 4 amendments,
 broader 8-K coverage, keep-original-HTML option.

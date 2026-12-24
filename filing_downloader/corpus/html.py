@@ -253,7 +253,8 @@ def _bold_run(tag):
     return run
 
 
-PAGE_NUMBER = re.compile(r"\**\s*\d{1,4}\s*\**")
+# A number alone on its line, but not a year: covers print "September 30," above "2026".
+PAGE_NUMBER = re.compile(r"\**\s*(?!(19|20)\d\d\b)\d{1,4}\s*\**")
 TOKEN = re.compile(r"(@@TABLE\d+@@|@@B@@.*?@@/B@@)", re.S)
 HAS_WORD = re.compile(r"[A-Za-z]{3}")
 

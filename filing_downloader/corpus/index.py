@@ -56,7 +56,7 @@ def list_prior_work(company_folder):
 
 
 def write_index(out_dir, ticker, company_name, written, limits_used, tier="full",
-                company_folder=None, prior_work=None, warnings=()):
+                company_folder=None, prior_work=None, warnings=(), checks=None):
     if prior_work is None:
         prior_work = list_prior_work(company_folder if company_folder is not None else out_dir.parent)
     total_chars = sum(item["chars"] for item in written)
@@ -76,6 +76,7 @@ def write_index(out_dir, ticker, company_name, written, limits_used, tier="full"
         f"- **As of:** built {date.today().isoformat()}; newest document dated {newest}",
         f"- Files: {len(written)}",
         f"- Total size: {total_chars:,} characters (roughly {approx_tokens:,} tokens)",
+        *_check_lines(checks),
         "",
         *_warning_lines(written, warnings),
         "## Coverage",
@@ -114,6 +115,19 @@ def write_index(out_dir, ticker, company_name, written, limits_used, tier="full"
     lines.append("")
 
     (out_dir / f"{ticker}_00_INDEX.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _check_lines(checks):
+    """How far these files were compared with the SEC originals (see verify.py)."""
+    if not checks:
+        return []
+    count, problems = checks["filings"], len(checks["problems"])
+    found = f"{problems} problem{'s' * (problems != 1)}, listed under Warnings" if problems else "no problems"
+    lines = [f"- **Extraction check:** {count} filing{'s' * (count != 1)} compared with the SEC "
+             f"original{'s' * (count != 1)}, {found}"]
+    if checks["unchecked"]:
+        lines.append(f"- Not checked yet: {checks['unchecked']} filing(s) made by older code")
+    return lines + [f"- Only partly checked: {reason}" for reason in checks["partly"]]
 
 
 def _warning_lines(written, warnings):

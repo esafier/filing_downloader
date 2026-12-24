@@ -9,6 +9,7 @@ Command line and interactive menu.
     python downloader.py refresh NVDA         incremental: only new filings
     python downloader.py refresh --all        every ticker folder (the weekly job)
     python downloader.py list                 every ticker folder and its tier
+    python downloader.py check                rerun the stored SEC originals (offline)
 
 Console output sticks to ASCII: the .bat launcher's terminal is cp1252 and
 turns anything else into question marks.
@@ -16,16 +17,19 @@ turns anything else into question marks.
 
 import argparse
 import sys
+import tempfile
 from datetime import date
+from pathlib import Path
 
 from . import __version__
 from .config import TICKERS_DIR, SECTION_CHOICES, ALL_SECTIONS, DEFAULT_YEARS_BACK
-from . import edgar
+from . import edgar, originals
 from .profile import new_profile, load_profile, save_profile, mark_run
 from .scaffold import (resolve_company_folder, ensure_canonical_structure, list_ticker_folders,
                        find_existing_ticker_folder)
 from .corpus import build_corpus
-from .corpus.build import refresh_corpus, names_disagree
+from .corpus.build import refresh_corpus, names_disagree, recheck_original
+from .corpus.verify import result_line
 from .guide import write_ticker_guide
 
 REFRESH_LOG_FILENAME = "_refresh_log.txt"
@@ -207,13 +211,11 @@ def refresh_one(folder, root=None):
 
     details = [f"+{name}" for name in summary["added"]] + [f"-{name}" for name in summary["removed"]]
     line = (f"{today} {ticker:<6} added={len(summary['added'])} removed={len(summary['removed'])} "
-            f"errors={len(summary['errors'])}")
+            f"errors={len(summary['errors'])} | {result_line(profile['checks'])}")
     if details:
         line += " | " + " ".join(details)
     if summary["errors"]:
         line += " | " + "; ".join(summary["errors"])
-    if summary.get("warnings"):
-        line += " | WARNING: " + "; ".join(summary["warnings"])
     return line
 
 
@@ -255,6 +257,37 @@ def cmd_refresh(args):
     # Exit 1 only when a whole ticker failed; per-filing errors are in the log.
     failed = sum(1 for line in lines if "| FAILED:" in line)
     return 1 if failed else 0
+
+
+def cmd_check(args):
+    """
+    Runs every stored original through today's code in a temporary folder and
+    checks the result. Nothing is downloaded and no ticker folder is touched,
+    so it is the quick way to see whether a code change broke anything.
+    """
+    paths = list(originals.stored(args.ticker.upper() if args.ticker else None))
+    if not paths:
+        print("  No stored originals" + (f" for {args.ticker.upper()}" if args.ticker else "")
+              + ". A refresh or rebuild stores them.")
+        return 1
+    with_problems = 0
+    for path in paths:
+        name = f"{path.parent.name} {path.name.split('.')[0]}"
+        with tempfile.TemporaryDirectory() as folder:
+            try:
+                original = originals.read(path)
+                meta = original["meta"]
+                name = f"{meta['ticker']} {original['kind']} {meta.get('report_date') or meta['filed']}"
+                problems, partly = recheck_original(original, Path(folder))
+            except Exception as error:
+                problems, partly = [f"could not be processed ({type(error).__name__}: {error})"], ""
+        with_problems += bool(problems)
+        for problem in problems:
+            print(f"  CHECK: {name}: {problem}")
+        if partly and not problems:
+            print(f"  partly checked: {name}: {partly}")
+    print(f"\n  {len(paths)} stored filing(s) checked, {with_problems} with problems")
+    return 1 if with_problems else 0
 
 
 # ------------------------------------------------------------------
@@ -357,6 +390,9 @@ def build_parser():
     refresh.add_argument("ticker", nargs="?", help="one ticker (omit with --all)")
     refresh.add_argument("--all", action="store_true", help="every ticker folder under the Tickers root")
     refresh.set_defaults(func=cmd_refresh)
+    check = sub.add_parser("check", help="rerun the stored SEC originals offline and check the result")
+    check.add_argument("ticker", nargs="?", help="one ticker (omit for all)")
+    check.set_defaults(func=cmd_check)
     sub.add_parser("guide", help="copy the master RESEARCH_GUIDE.md into every ticker folder now"
                    ).set_defaults(func=cmd_guide)
     return parser
